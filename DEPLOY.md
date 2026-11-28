@@ -139,6 +139,20 @@ sudo bash deploy/install.sh --adopt-existing --non-interactive
 
 ## 5. Повторный запуск и обновление
 
+### Текущий прод — HomeServ01 (`46.160.217.79`)
+
+| Параметр | Значение |
+|----------|----------|
+| Домен | `https://hexaveil.xyz` → `46.160.217.79` (DNS проверен 2026-11-28) |
+| SSH | `kilo@46.160.217.79:356`, root — через `sudo` |
+| Каталог | `/opt/hexaveil-cms` |
+| Публичный стек | compose-проект `hexaveil` (`deploy/compose.install.yml`), контейнеры `hexaveil-*` |
+| Legacy-стек | `hexacms_*` из корневого `docker-compose.yml`, `web` на :3000 — публично не отдаётся |
+
+⚠️ `sh deploy.sh` (корневой `docker-compose.yml` / `docker-compose.prod.yml`)
+пересобирает **legacy** `hexacms_*` и живой сайт не обновляет. Для прода —
+только команды ниже.
+
 Повторный запуск идемпотентен:
 
 - недостающие ключи дописываются в `.env`, существующие не меняются
@@ -155,6 +169,24 @@ cd /opt/hexaveil-cms
 git pull
 sudo bash deploy/install.sh --non-interactive   # домены возьмутся из .env
 ```
+
+Только фронтенд (`web/frontend/src`, стили админки, локали) — SPA собирается
+внутри образа, поэтому нужна пересборка сервиса `web`:
+
+```bash
+cd /opt/hexaveil-cms
+git pull
+sudo docker compose --env-file .env -f deploy/compose.install.yml up -d --build web
+```
+
+`restart web` код не обновит. После деплоя проверьте, что отдаётся новый бандл:
+
+```bash
+curl -s https://hexaveil.xyz/admin/ | grep -o 'assets/index-[^"]*\.js'
+```
+
+Хэш должен совпадать с `web/frontend/dist/assets/index-*.js` из репозитория;
+в браузере — Ctrl+F5 (index.html кэшируется).
 
 Пересобрать образы и прогнать миграции без установщика:
 
@@ -210,8 +242,9 @@ sudo docker compose --env-file .env -f deploy/compose.install.yml run --rm migra
 
 ## 8. Legacy-стек (host nginx → 127.0.0.1:3000)
 
-`docker-compose.prod.yml` + `deploy.sh` сохранены для текущего прода и
-сценариев без Caddy. Это отдельный проект Compose (имя проекта берётся из
+`docker-compose.prod.yml` + `deploy.sh` сохранены для сценариев без Caddy и
+продолжают работать на HomeServ01 рядом с `hexaveil`, но **публичным продом
+не являются**. Это отдельный проект Compose (имя проекта берётся из
 каталога, контейнеры `hexacms_*`, тома `postgres_data` / `uploads_data` /
 `backup_data`).
 
@@ -222,8 +255,8 @@ sh deploy.sh          # up -d --build + nginx -s reload + health
 ```
 
 - `web` публикуется на `${CMS_BIND_IP:-127.0.0.1}:${CMS_HTTP_PORT:-3000}:80`;
-- снаружи — хостовый nginx на 80/443 (на текущем проде это `nginx-selfsteal`,
-  его не трогать);
+- на HomeServ01 80/443 держит Caddy публичного стека `hexaveil`, legacy
+  слушает только :3000 и снаружи недоступен;
 - сервис `migrate` есть и здесь; initdb-каталог не монтируется;
 - контейнеры `hexacms_*` — legacy, не смешивайте их с проектом `hexaveil`.
 

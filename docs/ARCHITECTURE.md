@@ -86,7 +86,7 @@ NewWeb/
 ## 4. Потоки запросов (прод)
 
 ```
-браузер → hexaveil.xyz (85.198.99.102 — входящий IP CMS)
+браузер → hexaveil.xyz (46.160.217.79 — HomeServ01, публичный IP CMS)
   │
   ├── /, /blog, /*           → PHP (core/ + templates/) — публичный сайт
   │
@@ -116,12 +116,15 @@ NewWeb/
             /admin/settings/save-*   → PHP
 ```
 
-**Архитектура сервера:**
-- `nginx-selfsteal` (host network, порты 80/443) → reverse proxy → `hexacms_web` (:3000)
-- `hexacms_web` (Nginx) → PHP-FPM / FastAPI / статика
-- `hexacms_app` (PHP 8.1-FPM)
-- `hexacms_api` (FastAPI + uvicorn)
-- `hexacms_db` (PostgreSQL 16)
+**Архитектура сервера (публичный стек `hexaveil`):**
+- `hexaveil-caddy-1` (порты 80/443, авто-TLS) → `hexaveil-web`
+- `hexaveil-web` (Nginx) → PHP-FPM / FastAPI / статика SPA
+- `hexaveil-app-1` (PHP 8.1-FPM)
+- `hexaveil-api-1` (FastAPI + uvicorn)
+- `hexaveil-db-1` (PostgreSQL 16)
+
+Legacy-стек `hexacms_*` (корневой `docker-compose.yml`, `web` на :3000) остался
+на том же сервере, но публично не отдаётся.
 
 ### Хранилище документации
 
@@ -247,20 +250,45 @@ DDL дублируется в `ensure_docs_tables()` (идемпотентно �
 
 ---
 
-## 10. Прод (85.198.99.102 / 159.194.221.84)
+## 10. Прод (HomeServ01 — 46.160.217.79)
+
+`hexaveil.xyz` резолвится в `46.160.217.79`. Каталог `/opt/hexaveil-cms`,
+публичный compose-проект `hexaveil` (`deploy/compose.install.yml`):
+
+```
+Интернет ─► hexaveil-caddy-1 (:80/:443, авто-TLS)
+              └─► hexaveil-web-1 ─► hexaveil-app-1 (PHP-FPM) / hexaveil-api-1 (/api/*)
+                   hexaveil-db-1 (PostgreSQL 16) · migrate (one-shot, ledger)
+```
 
 **Важные особенности:**
-- У сервера два IP: `85.198.99.102` — входящий (CMS/сайт), `159.194.221.84` — исходящий (тот же сервер, RU-нода/selfsteal)
-- Порт 80/443 заняты `nginx-selfsteal` (host network, для Xray Reality)
-- CMS слушает на порту 3000, доступна через reverse proxy от selfsteal
-- Деплой через `git pull` + `docker compose up -d --build`
-- `docker-compose.override.yml` (gitignored) с `web.ports: ["3000:80"]` — защита от занятия порта 80
+- SPA админки собирается **внутри образа** `hexaveil-web` (`deploy/Dockerfile.web`,
+  `npm ci && npm run build` в stage 1) и лежит в `/var/www/html/web/frontend/dist`.
+  Правки `web/frontend/src` не видны на сайте до пересборки сервиса `web`;
+- на том же сервере остался legacy-стек `hexacms_*` (корневой `docker-compose.yml`,
+  `web` на `0.0.0.0:3000`; снаружи порт закрыт). Публично не отдаётся;
+  `deploy.sh` обновляет только его — для прода не использовать;
+- `docker-compose.override.yml` (gitignored) относится к legacy-стеку;
+- прежний сервер Beget (`85.198.99.102` / `159.194.221.84`) для CMS больше не
+  используется; `159.194.221.84` остаётся RU-нодой/decoy (`video.monolist.art`).
+
+**Обновление:**
+
+```bash
+cd /opt/hexaveil-cms && git pull
+sudo bash deploy/install.sh --non-interactive          # полный идемпотентный путь
+# или только фронтенд:
+sudo docker compose --env-file .env -f deploy/compose.install.yml up -d --build web
+```
+
+Проверка: `curl -s https://hexaveil.xyz/admin/ | grep -o 'assets/index-[^"]*\.js'`
+— хэш бандла должен смениться; в браузере Ctrl+F5.
 
 **Не трогать:**
-- `nginx-selfsteal` (host network, порты 80/443)
-- `remnanode` (Xray Reality)
-- `/opt/remnawave-panel/`, `/opt/remnanode/`, `/opt/nginx-selfsteal/`
-- Контейнеры на 144.31.156.172 (панель, бот, кабинет)
+- контейнеры `hexaveil-*` вручную — только `up -d --build` через compose;
+- legacy `hexacms_*` без необходимости (не публичный);
+- контейнеры на 144.31.156.172 (панель, бот, кабинет);
+- ноды Remnawave (`remnanode`, Xray Reality).
 
 ---
 

@@ -58,7 +58,7 @@ NewWeb/
                        + bridge: /admin/finance/api/* → PHP
 ```
 
-nginx-selfsteal (`network_mode: host`, порты 80/443) → reverse proxy на `hexacms_web` (:3000) → PHP-FPM / FastAPI.
+caddy (`hexaveil-caddy-1`, порты 80/443) → `hexaveil-web` → PHP-FPM (`hexaveil-app`) / FastAPI (`hexaveil-api`).
 
 ### Стек CMS
 
@@ -75,6 +75,28 @@ nginx-selfsteal (`network_mode: host`, порты 80/443) → reverse proxy на
 Новый прод-стек — `deploy/compose.install.yml` (project name `hexaveil`) —
 ставится одной командой на чистом Ubuntu/Debian: `sudo bash deploy/install.sh`.
 Полный справочник — `DEPLOY.md`, решение — `docs/decisions/ADR-006-one-command-deploy.md`.
+
+**Фактический прод (проверено 2026-11-28):**
+
+| Параметр | Значение |
+|----------|----------|
+| Хост | **HomeServ01**, публичный IP `46.160.217.79` (DNS `hexaveil.xyz` → он) |
+| SSH | `kilo@46.160.217.79:356` (в `ssh-mcp` — алиас `home`); root-команды через `sudo` |
+| Каталог | `/opt/hexaveil-cms` — git-репозиторий (ветка `main`, remote `imcrazymonk-pixel/cms`) |
+| Публичный стек | compose-проект `hexaveil`: `hexaveil-caddy-1` (:80/:443), `hexaveil-web-1`, `hexaveil-app-1`, `hexaveil-api-1`, `hexaveil-db-1` |
+| Legacy-стек | `hexacms_*` из корневого `docker-compose.yml`, `web` на `0.0.0.0:3000`; наружу закрыт, публично не отдаётся |
+
+SPA админки собирается **внутри образа** `hexaveil-web` (`deploy/Dockerfile.web`:
+`npm ci && npm run build` в stage 1) и лежит в `/var/www/html/web/frontend/dist`.
+Поэтому правки `web/frontend/src` не видны на сайте до пересборки сервиса `web`.
+
+Проверка, какой бандл реально отдаётся:
+
+```bash
+curl -s https://hexaveil.xyz/admin/ | grep -o 'assets/index-[^"]*\.js'
+```
+
+Хэш должен совпадать с последним `web/frontend/dist/assets/index-*.js`.
 
 **Топология (Caddy-режим):**
 
@@ -105,16 +127,19 @@ migrate (one-shot) ──► ledger schema_migrations ──► app/api ждут
   `db/migrations/*.sql`, учитывая версии в `schema_migrations` (sha256);
   `db/postgres/init/01-schema.sql` — только если таблицы `users` нет;
 - обновление: `git pull && sudo bash deploy/install.sh --non-interactive`
-  (секреты, тома, БД и пароль не меняются);
+  (секреты, тома, БД и пароль не меняются); если менялся только фронтенд —
+  достаточно пересобрать `web`:
+  `sudo docker compose --env-file .env -f deploy/compose.install.yml up -d --build web`
+  (Node на хосте не нужен, SPA собирается в образе);
 - существующая установка: `--adopt-existing` (переиспользует `.env`, делает
   `pg_dump` перед миграциями, никогда не вызывает `down -v`).
 
-**Legacy-прод и fallback:**
+**Legacy-стек и fallback:**
 
-- текущий прод — `docker-compose.prod.yml` + `deploy.sh`: host nginx (на проде
-  `nginx-selfsteal`, порты 80/443) → `127.0.0.1:3000` → `web`; контейнеры
-  `hexacms_*`, имя проекта Compose берётся из каталога. Перевод:
-  `sudo bash deploy/install.sh --adopt-existing --behind-proxy`;
+- **legacy больше не публичный прод.** На HomeServ01 рядом с `hexaveil` остался
+  стек `hexacms_*` (корневой `docker-compose.yml` + `deploy.sh`; `web` слушает
+  `0.0.0.0:3000`, наружу порт закрыт). `git pull && sh deploy.sh` пересобирает
+  именно его и на живой сайт не влияет — для обновления прода не использовать;
 - fallback без Caddy — `--behind-proxy`: `web` публикуется только на
   `127.0.0.1:3000`, установщик рендерит server-блоки `deploy/nginx-host/*`,
   сертификаты — `certbot` в два этапа (ACME webroot → TLS-блоки).
@@ -320,4 +345,4 @@ docker exec remnanode mkdir -p /var/log/remnanode
 
 ---
 
-*Последнее обновление: 2026-11-26. При изменении инфраструктуры обновлять секции нод и доступов.*
+*Последнее обновление: 2026-11-28. При изменении инфраструктуры обновлять секции нод и доступов.*
