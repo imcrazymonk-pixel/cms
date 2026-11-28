@@ -1934,9 +1934,11 @@ WS-инвалидация `['support-pollers']` сохраняется.
 (`bedolaga|support|support_ai|bot_db|platega|yookassa|proxy`) маппится в категорию
 (`FROM_TO_CATEGORY`); `support`/`support_ai` открывают вкладку `support`, остальные — `integrations`;
 без `tab` вкладка выбирается по `from`, после загрузки выполняется
-`scrollIntoView` к блоку с ASCII-якорем `settings-cat-*` (`CATEGORY_ANCHOR`). Ссылка
-«Саппорт → Настройки» в сайдбаре ведёт на `?tab=support&from=support`; старые ссылки
-`?tab=integrations&from=support` принудительно открывают `support`. Поиск матчит
+`scrollIntoView` к блоку с ASCII-якорем `settings-cat-*` (`CATEGORY_ANCHOR`). Deep-link
+`?tab=support&from=support` (пункты «Настройки» из групп Bedolaga/Саппорт в сайдбаре удалены
+в ноябре 2026); старые ссылки
+`?tab=integrations&from=support` принудительно открывают `support`. Ещё живой deep-link
+`?from=bedolaga` используется CTA в `BedolagaRevenue`. Поиск матчит
 `label/key/category/description` и алиасы вкладки (`TAB_SEARCH_ALIASES`: «поддержка» → support),
 сбрасывается при смене вкладки. Блоки раскрыты
 по умолчанию; при заданном `from` — только целевой (при поиске — все совпавшие), а если
@@ -2012,12 +2014,10 @@ tooltip.tsx        -> Tooltip, TooltipTrigger, TooltipContent, TooltipProvider
                      Дашборд /bedolaga (BarChart3) · Клиенты /bedolaga/customers (Users) · Тарифы /bedolaga/tariffs (BadgeCheck)
                      Доход по тарифам /bedolaga/revenue (TrendingUp)
                      Промокоды /bedolaga/promo (Ticket) · Маркетинг /bedolaga/marketing (Megaphone) · Рефералы /bedolaga/referrals (Share2)
-                     Настройки /settings?tab=integrations&from=bedolaga (SlidersHorizontal; `from` потребляет Settings)
 Секция «Саппорт»:    группа «Саппорт» (LifeBuoy)
                      Очередь /support (Inbox) · Контроль SLA /support/sla (Gauge) · База знаний /support/kb (BookOpen)
                      ИИ-ассистент /support/ai (Sparkles) · Шаблоны /support/templates (FileStack)
                      Аналитика /support/analytics (BarChart3) · Команда /support/team (UserCog)
-                     Настройки /settings?tab=integrations&from=support (SlidersHorizontal; `from` потребляет Settings)
 Секция «Система»:    Пользователи /users (Users) · Настройки /settings (Settings) · Логи /logs (Terminal) · Диагностика /diagnostics (Monitor)
 Секция «Документация»: Ченжлог /changelog (ScrollText)
 ```

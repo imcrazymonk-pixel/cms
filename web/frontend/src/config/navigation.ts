@@ -7,7 +7,6 @@ import {
   Image,
   Puzzle,
   Globe,
-  SlidersHorizontal,
   Wallet,
   Users,
   Settings,
@@ -84,7 +83,6 @@ const navigation: NavigationEntry[] = [
       { name: 'Промокоды', href: '/bedolaga/promo', icon: Ticket, permission: null },
       { name: 'Маркетинг', href: '/bedolaga/marketing', icon: Megaphone, permission: null },
       { name: 'Рефералы', href: '/bedolaga/referrals', icon: Share2, permission: null },
-      { name: 'Настройки', href: '/settings?tab=integrations&from=bedolaga', icon: SlidersHorizontal, permission: null },
     ],
   },
 
@@ -101,7 +99,6 @@ const navigation: NavigationEntry[] = [
       { name: 'Шаблоны', href: '/support/templates', icon: FileStack, permission: null },
       { name: 'Аналитика', href: '/support/analytics', icon: BarChart3, permission: null },
       { name: 'Команда', href: '/support/team', icon: UserCog, permission: null },
-      { name: 'Настройки', href: '/settings?tab=support&from=support', icon: SlidersHorizontal, permission: null },
     ],
   },
 
