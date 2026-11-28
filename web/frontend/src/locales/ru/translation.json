@@ -4160,6 +4160,11 @@
       },
       "kpi": {
         "mrr": "MRR (100% оплата)",
+        "mrrAccrued": "MRR (начислено)",
+        "acquiringFee": "Комиссия эквайринга ≈",
+        "acquiringFeeHint": "оценка по ставкам",
+        "netReceived": "Чистыми ≈",
+        "netReceivedHint": "оценка по ставкам",
         "mrrLowerBound": "нижняя оценка: часть цен неизвестна",
         "mrrBasis": "база: {{basis}}",
         "mrrBasisValue": {
@@ -4377,6 +4382,20 @@
       "targetExpired": "Истёкшие",
       "targetExpiring": "Истекающие"
     }
+  },
+  "finance": {
+    "netCash": "Касса (нетто)",
+    "netCashHint": "Доходы − расходы",
+    "turnover": "Оборот",
+    "turnoverHint": "Сумма к оплате клиентом",
+    "fees": "Комиссия",
+    "feesHint": "Удержано провайдером",
+    "partial": "частично",
+    "partialHint": "Часть старых записей без суммы к оплате и комиссии — оборот и комиссия посчитаны только по строкам, где они известны",
+    "activeFilter": "Фильтр",
+    "filterCustomer": "Клиент #{{id}}",
+    "filterDate": "Дата {{date}}",
+    "resetFilter": "Сбросить фильтр"
   },
   "notFound": {
     "title": "Страница не найдена",

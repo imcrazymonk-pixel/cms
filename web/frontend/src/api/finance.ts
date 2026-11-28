@@ -41,6 +41,12 @@ export interface Transaction {
   category: string
   amount: number
   description: string
+  provider?: string | null
+  gross_amount?: number | null
+  fee_amount?: number | null
+  customer_id?: number | null
+  customer_name?: string | null
+  customer_telegram_id?: number | null
 }
 
 export interface ChartPoint {
@@ -52,7 +58,15 @@ export interface ChartPoint {
 }
 
 export interface FinanceData {
-  summary: { income: number; expense: number; balance: number; count: number }
+  summary: {
+    income: number
+    expense: number
+    balance: number
+    count: number
+    turnover?: number
+    fees?: number
+    gross_partial?: boolean
+  }
   averages: {
     income: number
     expense: number
@@ -168,8 +182,22 @@ function paymentsProvider(base: string) {
   }
 }
 
+export interface FinanceQueryParams {
+  page?: number
+  per_page?: number
+  sort?: string
+  dir?: string
+  month?: string
+  type?: string
+  category?: string
+  participant?: string
+  q?: string
+  customer_id?: number | string
+  date?: string
+}
+
 export const financeApi = {
-  getData: (params?: Record<string, unknown>) =>
+  getData: (params?: FinanceQueryParams) =>
     adminApi.get<FinanceData>('/admin/finance/api/data', { params }).then(r => r.data),
 
   add: (data: { date: string; type: string; category: string; participant: string; amount: number; description: string }) =>

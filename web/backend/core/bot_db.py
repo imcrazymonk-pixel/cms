@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
@@ -36,14 +36,17 @@ _READ_TIMEOUT = 2.0
 _CACHE_TTL_OK = 60.0
 _CACHE_TTL_ERROR = 45.0
 _CIRCUIT_TTL = 300.0
+_PAYMENT_CACHE_TTL = 60.0
 
 _engine: Optional[AsyncEngine] = None
 _config: Optional["BotDbConfig"] = None
 _config_checked_at = 0.0
 _tariff_cache: Optional[dict] = None
+_payment_cache: dict[str, tuple[float, Optional[dict]]] = {}
 _circuit_until = 0.0
 _read_lock: Optional[asyncio.Lock] = None
 _config_lock: Optional[asyncio.Lock] = None
+_payment_lock: Optional[asyncio.Lock] = None
 
 _CONFIG_RETRY_TTL = 60.0
 _CONFIG_TIMEOUT = 3.0
@@ -208,9 +211,10 @@ def _get_engine() -> Optional[AsyncEngine]:
 
 
 def clear_cache() -> None:
-    """Drop the cached tariff catalog (settings save / explicit refresh)."""
+    """Drop cached read results (settings save / explicit refresh)."""
     global _tariff_cache
     _tariff_cache = None
+    _payment_cache.clear()
 
 
 def _cached_result(entry: dict) -> dict:
@@ -344,6 +348,168 @@ async def get_tariffs() -> list[dict]:
     elif status != "ok":
         logger.warning("Bot DB tariffs unavailable (%s): %s", status, result.get("error"))
     return list(result.get("tariffs") or [])
+
+
+# ── Payment → customer resolver (read-only) ───────────────────────────
+
+def _payment_customer_name(row: Any) -> str:
+    first = str(getattr(row, "first_name", "") or "").strip()
+    last = str(getattr(row, "last_name", "") or "").strip()
+    name = " ".join(part for part in (first, last) if part).strip()
+    if name:
+        return name
+    username = str(getattr(row, "username", "") or "").strip().lstrip("@")
+    if username:
+        return f"@{username}"
+    telegram_id = getattr(row, "telegram_id", None)
+    if telegram_id is not None:
+        return str(telegram_id)
+    return f"#{int(getattr(row, 'id', 0) or 0)}"
+
+
+async def _read_payments(engine: AsyncEngine, record_ids: list[str]) -> dict[str, dict]:
+    """Two SELECTs: provider transaction -> user_id -> display name."""
+    tx_stmt = text(
+        "SELECT external_id, user_id, amount_kopeks FROM transactions WHERE external_id IN :ids"
+    ).bindparams(bindparam("ids", expanding=True))
+    user_stmt = text(
+        "SELECT id, first_name, last_name, username, telegram_id FROM users WHERE id IN :ids"
+    ).bindparams(bindparam("ids", expanding=True))
+
+    async with engine.connect() as conn:
+        tx_rows = (await conn.execute(tx_stmt, {"ids": record_ids})).fetchall()
+        user_ids: list[int] = []
+        seen: set[int] = set()
+        gross_by_external: dict[str, Optional[int]] = {}
+        user_by_external: dict[str, int] = {}
+        for row in tx_rows:
+            external = str(row.external_id or "")
+            if not external:
+                continue
+            gross_kopeks = getattr(row, "amount_kopeks", None)
+            try:
+                gross_kopeks = int(gross_kopeks) if gross_kopeks is not None else None
+            except (TypeError, ValueError):
+                gross_kopeks = None
+            gross_by_external[external] = gross_kopeks
+            user_id = row.user_id
+            if user_id is None:
+                continue
+            try:
+                user_id = int(user_id)
+            except (TypeError, ValueError):
+                continue
+            user_by_external[external] = user_id
+            if user_id not in seen:
+                seen.add(user_id)
+                user_ids.append(user_id)
+
+        if not user_ids:
+            return {}
+
+        user_rows = (await conn.execute(user_stmt, {"ids": user_ids})).fetchall()
+        users = {int(row.id): row for row in user_rows}
+
+    out: dict[str, dict] = {}
+    for external, user_id in user_by_external.items():
+        gross_kopeks = gross_by_external.get(external)
+        gross_amount = round(gross_kopeks / 100.0, 2) if gross_kopeks is not None else None
+        user = users.get(user_id)
+        if user is None:
+            out[external] = {
+                "customer_id": user_id,
+                "customer_name": f"#{user_id}",
+                "customer_telegram_id": None,
+                "gross_amount": gross_amount,
+            }
+            continue
+        telegram_id = getattr(user, "telegram_id", None)
+        try:
+            telegram_id = int(telegram_id) if telegram_id is not None else None
+        except (TypeError, ValueError):
+            telegram_id = None
+        out[external] = {
+            "customer_id": user_id,
+            "customer_name": _payment_customer_name(user),
+            "customer_telegram_id": telegram_id,
+            "gross_amount": gross_amount,
+        }
+    return out
+
+
+async def resolve_payments(record_ids: list[str]) -> dict[str, dict]:
+    """Resolve provider payment ids to Bedolaga customers (soft-failing).
+
+    `record_ids` are keys from `transactions.external_id` (YooKassa callers must
+    strip the `yk_` prefix). Results are cached for 60 s, misses included, so a
+    payment page never waits on a missing row twice. Any configuration error,
+    timeout or failed query yields `{}` — finance endpoints keep working with
+    `customer_id: null`.
+    """
+    global _payment_lock
+
+    ids = list(dict.fromkeys(str(r) for r in record_ids if r))
+    if not ids:
+        return {}
+
+    if _config is None:
+        try:
+            await ensure_config()
+        except Exception as e:  # noqa: BLE001 — resolver must not raise
+            logger.debug("Bot DB config unavailable for payment resolver: %s", e)
+            return {}
+
+    engine = _get_engine()
+    if not engine:
+        return {}
+
+    now = time.monotonic()
+    result: dict[str, dict] = {}
+    pending: list[str] = []
+    for rid in ids:
+        cached = _payment_cache.get(rid)
+        if cached is not None and now - cached[0] < _PAYMENT_CACHE_TTL:
+            if cached[1] is not None:
+                result[rid] = dict(cached[1])
+        else:
+            pending.append(rid)
+    if not pending:
+        return result
+
+    if _payment_lock is None:
+        _payment_lock = asyncio.Lock()
+    async with _payment_lock:
+        now = time.monotonic()
+        still_pending: list[str] = []
+        for rid in pending:
+            cached = _payment_cache.get(rid)
+            if cached is not None and now - cached[0] < _PAYMENT_CACHE_TTL:
+                if cached[1] is not None:
+                    result[rid] = dict(cached[1])
+            else:
+                still_pending.append(rid)
+        pending = still_pending
+        if not pending:
+            return result
+
+        try:
+            found = await asyncio.wait_for(
+                _read_payments(engine, pending), timeout=_READ_TIMEOUT,
+            )
+        except (asyncio.TimeoutError, TimeoutError):
+            logger.warning("Bot DB payment resolver timed out after %.1fs", _READ_TIMEOUT)
+            found = {}
+        except Exception as e:  # noqa: BLE001 — soft fallback by design
+            logger.warning("Bot DB payment resolver failed: %s", e)
+            found = {}
+
+        stamp = time.monotonic()
+        for rid in pending:
+            info = found.get(rid)
+            _payment_cache[rid] = (stamp, info)
+            if info is not None:
+                result[rid] = dict(info)
+    return result
 
 
 async def _dispose_engine() -> None:

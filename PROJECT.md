@@ -237,6 +237,31 @@ CMS проксирует Bedolaga Bot Web API (`/api/bedolaga/*`) и читае�
 ENV-переменные `BEDOLAGA_*`, `SUPPORT_*`, `BOT_DB_*` остаются стартовыми значениями;
 сохранённое в админке имеет приоритет.
 
+### Финансы: оборот, комиссия и касса (2026-11-29)
+
+Два независимых контура и **три разные величины**, которые нельзя смешивать:
+
+| Величина | Где | Смысл |
+|---|---|---|
+| **Оборот (гросс)** | `fin_transactions.gross_amount`, в аналитике `gross_received_*` | сколько заплатил клиент (и сколько зачислено ему на баланс в боте) |
+| **Комиссия** | `fin_transactions.fee_amount`, в аналитике `fees_estimate_*` | удержание Platega/YooKassa — этих денег на счету не было никогда |
+| **Касса (нетто)** | `fin_transactions.amount`, `summary.income/expense/balance` | реально полученные деньги |
+
+Инвариант: `amount = gross_amount − fee_amount`. Исторический гросс восстанавливается точно из БД бота
+(`transactions.amount_kopeks` = сумма, зачисленная клиенту) при прогоне бэкфилла; до его прогона строки
+без гросса отдаются с `gross_partial: true` и участвуют в обороте по нетто.
+
+Bedolaga-аналитика считает **гросс** (`transactions.amount_kopeks`) и комиссию не знает, поэтому
+`cash_received*` ≠ касса. Для сопоставимости в `kpis` добавлены `net_received_*` (гросс минус
+оценка комиссии по ставкам `platega_fee_percent` + `yookassa_commissions`, `fee_basis: 'settings'`).
+
+**Привязка платежа к клиенту.** `fin_transactions.customer_id` = `users.id` Bedolaga, резолвится
+по `record_id` → `transactions.external_id` в БД бота (YooKassa: снять префикс `yk_`; Platega — UUID
+как есть). Для этого `cms_ro` нужен `GRANT SELECT ON transactions, users`. Линковка выполняется
+после каждого импорта/синка (`core/payment_links.link_pending`) и разово скриптом
+`python -m web.backend.scripts.backfill_payment_links`. Если БД бота недоступна — платежи пишутся
+с `customer_id = null`, реестр не ломается.
+
 ### Правила работы
 
 - На живом сервере — только чтение (без явного одобрения владельца)

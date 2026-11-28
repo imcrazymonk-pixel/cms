@@ -170,6 +170,7 @@ export default function BedolagaRevenue() {
   const kpis = overview?.kpis
   const coverage = overview?.coverage
   const sources = overview?.sources
+  const hasAcquiring = kpis?.fees_estimate_kopeks != null || kpis?.net_received_kopeks != null
 
   const tariffsById = useMemo(() => {
     const map = new Map<number, boolean>()
@@ -334,7 +335,7 @@ export default function BedolagaRevenue() {
       [t('bedolaga.revenue.month'), month],
       [t('bedolaga.revenue.basis.label'), basis === 'cash' ? t('bedolaga.revenue.basis.cash') : t('bedolaga.revenue.basis.accrual')],
       [t('bedolaga.revenue.csv.source'), sourceNote],
-      [t('bedolaga.revenue.kpi.mrr'), kpis ? (kpis.mrr_kopeks / 100).toFixed(2) : ''],
+      [t('bedolaga.revenue.kpi.mrrAccrued'), kpis ? (kpis.mrr_kopeks / 100).toFixed(2) : ''],
       [t('bedolaga.revenue.kpi.nextMonthExpected', { month: forecastMonth }), kpis ? (kpis.cash_forecast_next_month_kopeks / 100).toFixed(2) : ''],
       [t('bedolaga.revenue.kpi.paidForward'), kpis ? (kpis.paid_forward_kopeks / 100).toFixed(2) : ''],
       [t('bedolaga.revenue.kpi.cashMonth', { month }), kpis ? (kpis.cash_received_month_kopeks / 100).toFixed(2) : ''],
@@ -545,7 +546,7 @@ export default function BedolagaRevenue() {
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <KpiCard
               icon={TrendingUp}
-              label={t('bedolaga.revenue.kpi.mrr')}
+              label={t('bedolaga.revenue.kpi.mrrAccrued')}
               value={rubles(kpis?.mrr_kopeks)}
               hint={
                 kpis?.mrr_is_lower_bound
@@ -593,6 +594,24 @@ export default function BedolagaRevenue() {
               hint={t('bedolaga.revenue.kpi.monthHint', { count: selectedMonthPayments })}
               tone="text-amber-400"
             />
+            {hasAcquiring && (
+              <>
+                <KpiCard
+                  icon={Percent}
+                  label={t('bedolaga.revenue.kpi.acquiringFee')}
+                  value={rubles(kpis?.fees_estimate_kopeks)}
+                  hint={t('bedolaga.revenue.kpi.acquiringFeeHint')}
+                  tone="text-amber-400"
+                />
+                <KpiCard
+                  icon={Wallet}
+                  label={t('bedolaga.revenue.kpi.netReceived')}
+                  value={rubles(kpis?.net_received_kopeks)}
+                  hint={t('bedolaga.revenue.kpi.netReceivedHint')}
+                  tone="text-emerald-400"
+                />
+              </>
+            )}
             <KpiCard
               icon={Users}
               label={t('bedolaga.revenue.kpi.activePaid')}

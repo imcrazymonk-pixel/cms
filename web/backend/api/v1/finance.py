@@ -39,6 +39,7 @@ _SETTINGS_ALLOWED = [
     "avg_exclude_categories", "avg_exclude_income_keywords", "avg_exclude_expense_keywords",
     "quick_categories", "quick_participants",
     "platega_merchant_id", "platega_secret", "platega_days_back", "platega_auto_sync",
+    "platega_fee_percent",
     "yookassa_shop_id", "yookassa_secret_key", "yookassa_days_back", "yookassa_auto_sync",
 ]
 
@@ -86,6 +87,17 @@ def _build_filters(f: Dict[str, str]) -> Tuple[str, Dict[str, Any]]:
     if f.get("q"):
         where.append("(category LIKE :fq OR participant LIKE :fq OR description LIKE :fq)")
         params["fq"] = f"%{f['q']}%"
+    if f.get("customer_id"):
+        try:
+            customer_id = int(f["customer_id"])
+        except (TypeError, ValueError):
+            customer_id = None
+        if customer_id is not None:
+            where.append("customer_id = :fcustomer_id")
+            params["fcustomer_id"] = customer_id
+    if f.get("date") and len(f["date"]) == 10 and f["date"][4] == "-" and f["date"][7] == "-":
+        where.append("date = :fdate")
+        params["fdate"] = f["date"]
     return ((" WHERE " + " AND ".join(where)) if where else ""), params
 
 
@@ -99,6 +111,8 @@ def _parse_filters(request: Request) -> Dict[str, str]:
         "category": qp.get("category", "") or "",
         "participant": qp.get("participant", "") or "",
         "q": qp.get("q", "") or "",
+        "customer_id": qp.get("customer_id", "") or "",
+        "date": qp.get("date", "") or "",
     }
 
 
@@ -205,6 +219,8 @@ def _attach_balances(daily, monthly, weekly, yearly):
 
 def _format_row(r) -> dict:
     d = _dstr(r.date)
+    gross = getattr(r, "gross_amount", None)
+    fee = getattr(r, "fee_amount", None)
     return {
         "id": int(r.id),
         "date": d,
@@ -215,6 +231,15 @@ def _format_row(r) -> dict:
         "category": r.category,
         "amount": _as_float(r.amount),
         "description": r.description or "",
+        "provider": getattr(r, "provider", None),
+        "gross_amount": _as_float(gross) if gross is not None else None,
+        "fee_amount": _as_float(fee) if fee is not None else None,
+        "customer_id": int(r.customer_id) if getattr(r, "customer_id", None) is not None else None,
+        "customer_name": getattr(r, "customer_name", None) or "",
+        "customer_telegram_id": (
+            int(r.customer_telegram_id)
+            if getattr(r, "customer_telegram_id", None) is not None else None
+        ),
     }
 
 
@@ -222,20 +247,39 @@ async def _summary(db: AsyncSession) -> dict:
     settings = await _fin_settings(db)
     gen_excl = _keywords_from(settings.get("avg_exclude_categories", "[]"))
     rows = (await db.execute(text(
-        "SELECT type, category, participant, description, amount FROM fin_transactions"))).fetchall()
-    income = expense = 0.0
+        "SELECT type, category, participant, description, amount, gross_amount, fee_amount "
+        "FROM fin_transactions"))).fetchall()
+    income = expense = turnover = fees = 0.0
     count = 0
+    gross_partial = False
     for r in rows:
         row = {"category": r.category, "participant": r.participant, "description": r.description}
         if _is_excluded(row, gen_excl):
             continue
         count += 1
         if r.type == "income":
-            income += _as_float(r.amount)
+            amount = _as_float(r.amount)
+            income += amount
+            gross = getattr(r, "gross_amount", None)
+            if gross is not None:
+                turnover += _as_float(gross)
+            else:
+                turnover += amount
+                gross_partial = True
+            if getattr(r, "fee_amount", None) is not None:
+                fees += _as_float(r.fee_amount)
         else:
             expense += _as_float(r.amount)
     income, expense = round(income, 2), round(expense, 2)
-    return {"income": income, "expense": expense, "balance": round(income - expense, 2), "count": count}
+    return {
+        "income": income,
+        "expense": expense,
+        "balance": round(income - expense, 2),
+        "count": count,
+        "turnover": round(turnover, 2),
+        "fees": round(fees, 2),
+        "gross_partial": gross_partial,
+    }
 
 
 async def _averages(db: AsyncSession) -> dict:
@@ -412,6 +456,7 @@ async def api_data(
                 "yookassa_last_error": g("yookassa_last_error"),
                 "yookassa_last_sync_ok": int(g("yookassa_last_sync_ok", 0) or 0),
                 "yookassa_commissions": _commissions(g("yookassa_commissions")),
+                "platega_fee_percent": _fee_percent(g("platega_fee_percent", "10")),
             },
             "all_months": [r.m for r in months],
             "all_categories": await _distinct(db, "category"),
@@ -438,6 +483,17 @@ def _commissions(raw: str) -> dict:
         except Exception:
             pass
     return base
+
+
+def _fee_percent(raw: Any, default: float = 10.0) -> float:
+    """Platega acquiring fee percent from fin_settings (0..100, default 10)."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if value < 0 or value > 100:
+        return default
+    return value
 
 
 def _validate_tx(d: dict) -> Optional[str]:
@@ -797,6 +853,8 @@ async def api_settings_post(request: Request, admin: AdminUser = Depends(get_cur
             value = int(_as_float(value))
             if value < 1 or value > 730:
                 value = 30
+        if key == "platega_fee_percent":
+            value = min(100.0, max(0.0, _as_float(value)))
         if key == "yookassa_auto_sync":
             value = 1 if _as_float(value) else 0
         if key in _JSON_ARRAY_KEYS:

@@ -274,6 +274,10 @@ export interface BedolagaAnalyticsOverviewKpis {
   active_paid_clients: number
   active_paid_subscriptions: number
   autopay_enabled_subscriptions: number
+  gross_received_kopeks?: number | null
+  fees_estimate_kopeks?: number | null
+  net_received_kopeks?: number | null
+  fee_basis?: string | null
 }
 
 export interface BedolagaAnalyticsMonthlyPoint {

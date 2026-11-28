@@ -783,7 +783,11 @@ export default function BedolagaCustomerDetail() {
                     const isExpense = expenseTypes.has(tx.type)
                     const isIncome = !isExpense && (tx.amount_kopeks ?? 0) > 0
                     return (
-                      <div key={tx.id} className="flex items-center gap-2.5 py-2 border-b border-[var(--glass-border)] last:border-0 group hover:bg-[var(--glass-bg)] rounded px-1.5 -mx-1.5 transition-colors">
+                      <Link
+                        key={tx.id}
+                        to={'/finance?customer_id=' + id}
+                        className="flex items-center gap-2.5 py-2 border-b border-[var(--glass-border)] last:border-0 group hover:bg-[var(--glass-bg)] rounded px-1.5 -mx-1.5 transition-colors block"
+                      >
                         {/* Icon */}
                         <div className={cn('flex items-center justify-center w-7 h-7 rounded-lg flex-shrink-0', colorClass)}>
                           <TxIcon className="w-3.5 h-3.5" />
@@ -801,7 +805,7 @@ export default function BedolagaCustomerDetail() {
                             <span className="text-[10px] text-dark-400 flex-shrink-0">{formatDateShort(tx.created_at)}</span>
                           </div>
                         </div>
-                      </div>
+                      </Link>
                     )
                   })}
                 </div>

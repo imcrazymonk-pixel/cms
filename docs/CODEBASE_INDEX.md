@@ -191,8 +191,15 @@ POST /admin/diagnostics/api/collect  req: AUTH -> ⚠ {success:true,message}; 40
 ## 1.18 `api/v1/finance.py` — mount `/admin/finance/api`
 
 ```
-GET  /admin/finance/api/data            req: AUTH + q{page=1,per_page=25,sort=date,dir=desc,month,since,until,type,category,participant,q}
+GET  /admin/finance/api/data            req: AUTH + q{page=1,per_page=25,sort=date,dir=desc,month,since,until,type,category,participant,q,customer_id,date}
                                         -> ⚠ БЕЗ success: {summary,averages,chart{daily,weekly,monthly,yearly},categories[],transactions[],pagination,settings,all_months,all_categories,all_participants,anomalies}; 500 -> {"error":str}
+                                        summary = {income,expense,balance,count,turnover,fees,gross_partial}
+                                          income/expense/balance — НЕТТО (amount = что реально пришло);
+                                          turnover = Σ gross_amount (fallback amount), fees = Σ fee_amount;
+                                          gross_partial=true, если часть строк без gross_amount (исторические)
+                                        transactions[i] += {provider:platega|yookassa|null, gross_amount|null, fee_amount|null,
+                                          customer_id|null, customer_name:str, customer_telegram_id|null}
+                                        customer_id/date — точные фильтры (date = YYYY-MM-DD, равенство)
 POST /admin/finance/api/add             req: AUTH + {date,type,category,participant,amount,description} -> ⚠ {"success":true,"id":int}
 POST /admin/finance/api/edit            req: AUTH + {id,date,type,category,participant,amount,description} -> ⚠ {"success":true}
 POST /admin/finance/api/delete          req: AUTH + {id} -> ⚠ {"success":true}
@@ -206,26 +213,34 @@ POST /admin/finance/api/export/selected  req: AUTH + {ids[]} -> CSV (finance_sel
 POST /admin/finance/api/import           req: AUTH + multipart file -> ⚠ {"success":true,"imported","skipped","errors":[]}
 GET  /admin/finance/api/settings         req: AUTH -> ⚠ raw dict fin_settings (без конверта)
 POST /admin/finance/api/settings         req: AUTH + subset(currency,decimals,auto_refresh,avg_period,avg_exclude_*,quick_*,platega_*,yookassa_*) -> ⚠ {"success":true}
+                                        platega_fee_percent (0..100, default 10) — оценка ставки для аналитики, type=number, store=fin_settings, env PLATEGA_FEE_PERCENT
 ```
 
 ## 1.19 `api/v1/finance_payments.py` — mount `/admin/finance/api`
 
 ```
 POST /admin/finance/api/platega/preview      req: AUTH + {merchant_id?,secret?,days_back?=150 (1..730)} -> ⚠ {"success":true,"transactions":[{record_id,date,type,participant,category,amount,gross,description,status}]}
-POST /admin/finance/api/platega/import       req: AUTH + {transactions:[{<preview-row>, include, record_id}]} -> ⚠ {"success":true,"added","skipped"}
-POST /admin/finance/api/platega/sync         req: AUTH -> ⚠ {success,added,skipped,new[,skipped_lock]}
+POST /admin/finance/api/platega/import       req: AUTH + {transactions:[{<preview-row>, include, record_id}]} -> ⚠ {"success":true,"added","skipped","linked"}
+POST /admin/finance/api/platega/sync         req: AUTH -> ⚠ {success,added,skipped,new,linked[,skipped_lock]}
 GET  /admin/finance/api/platega/cron-sync    req: НЕТ AUTH; q{token} -> ⚠ {"success":true,"added","skipped","new","cron":true}; 403 {"success":false,"error":"forbidden"}
 GET  /admin/finance/api/platega/settings     req: AUTH -> ⚠ raw {merchant_id,secret:"***"+last4,secret_raw,days_back,auto_sync,last_sync,last_sync_ok,last_error}
 POST /admin/finance/api/platega/settings     req: AUTH + {merchant_id?,secret?,days_back?,auto_sync?} -> ⚠ {"success":true}
 POST /admin/finance/api/yookassa/preview     req: AUTH + {shop_id?,secret?,days_back?=30 (1..730)} -> ⚠ {"success":true,"transactions":[{record_id,date,type,participant,category,amount,gross,description,status,method,method_label,commission_pct}]}
-POST /admin/finance/api/yookassa/import      req: AUTH + {transactions:[{<preview-row>, include}]} -> ⚠ {"success":true,"added","skipped"}
-POST /admin/finance/api/yookassa/sync        req: AUTH -> ⚠ {success,added,skipped,new[,skipped_lock]}
+POST /admin/finance/api/yookassa/import      req: AUTH + {transactions:[{<preview-row>, include}]} -> ⚠ {"success":true,"added","skipped","linked"}
+POST /admin/finance/api/yookassa/sync        req: AUTH -> ⚠ {success,added,skipped,new,linked[,skipped_lock]}
 GET  /admin/finance/api/yookassa/cron-sync   req: НЕТ AUTH; q{token} -> ⚠ {"success":true,"added","skipped","new","cron":true}
 GET  /admin/finance/api/yookassa/settings    req: AUTH -> ⚠ raw {shop_id,secret,secret_raw,days_back,auto_sync,commissions{bank_card,sbp,yoo_money,sberbank,tinkoff_bank,mobile,cash,qiwi},last_sync,last_sync_ok,last_error}
 POST /admin/finance/api/yookassa/settings    req: AUTH + {shop_id?,secret?,days_back?,auto_sync?,commissions{}} -> ⚠ {"success":true}
 GET  /admin/finance/api/sync/history         req: AUTH + q{provider:platega|yookassa (required),limit=20 (1..100)} -> W<[{id,created_at,level,channel,message,category,source,context}]>
 GET  /admin/finance/api/sync/status          req: AUTH -> ⚠ {"success":true,"providers":[{provider,configured,auto_sync,interval,last_sync,last_sync_ok,last_error,next_run,lock_active}]}
 ```
+
+**Запись платежей (gross/fee/net) и привязка к клиенту.**
+- `_create_tx` пишет `gross_amount` (сколько заплатил клиент), `fee_amount = gross − net`, `provider`; `amount` остаётся НЕТТО. Инвариант: `amount = gross_amount − fee_amount`.
+- После импорта/синка вызывается `core/payment_links.link_pending()` → резолвит `customer_id/customer_name/customer_telegram_id`, `link_method='external_id'` и дозаполняет исторический `gross_amount`/`fee_amount` из `transactions.amount_kopeks` (повторно-запускаемо: берёт строки с `customer_id IS NULL OR gross_amount IS NULL`).
+- Ключ джойна: `fin_transactions.record_id` → `transactions.external_id` в БД бота (YooKassa: снять префикс `yk_`; Platega — UUID как есть). Требует `GRANT SELECT ON transactions, users TO cms_ro`.
+- Ручной бэкфилл: `python -m web.backend.scripts.backfill_payment_links` (`LinkMethod='external_id'`).
+- Резолвер `core/bot_db.resolve_payments()` мягко деградирует: `BOT_DB_HOST=''`/таймаут → `{}`, `customer_id` остаётся `null`.
 
 ## 1.20 `api/v1/bedolaga/dashboard.py` — prefix `/api/bedolaga`
 
@@ -485,6 +500,10 @@ GET /api/bedolaga/analytics/overview       req: AUTH + q{month=YYYY-MM (теку
                                            # renewals_due_next_month(+count), paid_forward, accrual_revenue_current_month(+unknown),
                                            # accrual_revenue_month(+unknown), cash_received_current_month, cash_received_month,
                                            # payments_current_month, active_paid_clients/subscriptions, autopay_enabled_subscriptions
+                                           # + gross_received_current_month/_rubles/_kopeks (гросс, зачислено клиентам),
+                                           #   fees_estimate_kopeks/_rubles (оценка комиссии эквайринга),
+                                           #   net_received_kopeks/_rubles (гросс − комиссия), fee_basis:'settings'
+                                           # ВАЖНО: cash_received* = гросс (начислено), не касса. Нетто = net_received*.
                                            # by_tariff[]: tariff_id,name,clients_paid/trial,share_pct,monthly_price_kopeks,
                                            # price_source/kind,mrr,paid_forward,next_month_expected,unknown_price_clients,is_free
                                            # monthly[]: cash_received(+rubles),payments_count,unique_payers,renewal_payments,purchase_payments,

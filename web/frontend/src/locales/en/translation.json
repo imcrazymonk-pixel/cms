@@ -4160,6 +4160,11 @@
       },
       "kpi": {
         "mrr": "MRR (100% paid)",
+        "mrrAccrued": "MRR (accrued)",
+        "acquiringFee": "Acquiring fee ≈",
+        "acquiringFeeHint": "estimate based on rates",
+        "netReceived": "Net received ≈",
+        "netReceivedHint": "estimate based on rates",
         "mrrLowerBound": "lower bound: some prices are unknown",
         "mrrBasis": "basis: {{basis}}",
         "mrrBasisValue": {
@@ -4377,6 +4382,20 @@
       "targetExpired": "Expired",
       "targetExpiring": "Expiring"
     }
+  },
+  "finance": {
+    "netCash": "Cash (net)",
+    "netCashHint": "Income − expenses",
+    "turnover": "Turnover",
+    "turnoverHint": "Amount charged to the customer",
+    "fees": "Fees",
+    "feesHint": "Withheld by the provider",
+    "partial": "partial",
+    "partialHint": "Some older records have no gross/fee data — turnover and fees cover only rows where they are known",
+    "activeFilter": "Filter",
+    "filterCustomer": "Customer #{{id}}",
+    "filterDate": "Date {{date}}",
+    "resetFilter": "Clear filter"
   },
   "notFound": {
     "title": "Page Not Found",

@@ -48,6 +48,7 @@ _PLATEGA_KEYS: Tuple[str, ...] = (
     "platega_secret",
     "platega_days_back",
     "platega_auto_sync",
+    "platega_fee_percent",
     "platega_cron_token",
     "platega_proxy_mode",
     "platega_proxy_url",

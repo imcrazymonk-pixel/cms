@@ -1,17 +1,17 @@
 import { useMemo, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
   Plus, Trash2, Pencil, RefreshCw, BarChart3, History, Download, Settings as SettingsIcon,
-  TrendingUp, ArrowRight,
+  TrendingUp, ArrowRight, X,
 } from 'lucide-react'
 import {
   Bar, Line, ComposedChart, LineChart, XAxis, YAxis, CartesianGrid,
   Tooltip as RechartsTooltip, ResponsiveContainer, Legend,
 } from 'recharts'
-import { financeApi, Transaction, ChartPoint } from '../api/finance'
+import { financeApi, Transaction, ChartPoint, FinanceQueryParams } from '../api/finance'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -57,6 +57,7 @@ export default function Finance() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const { t } = useTranslation()
+  const [searchParams, setSearchParams] = useSearchParams()
 
   // Tab state
   const [activeTab, setActiveTab] = useState('table')
@@ -67,6 +68,15 @@ export default function Finance() {
   const [filterCategory, setFilterCategory] = useState('')
   const [filterParticipant, setFilterParticipant] = useState('')
   const [filterQ, setFilterQ] = useState('')
+  // Deep-link filters (?customer_id=&date=&record=) are applied once on mount
+  const [filterCustomerId, setFilterCustomerId] = useState(() => searchParams.get('customer_id') ?? '')
+  const [filterDate, setFilterDate] = useState(() => searchParams.get('date') ?? '')
+  const [highlightRecord, setHighlightRecord] = useState<number | null>(() => {
+    const raw = searchParams.get('record')
+    if (!raw) return null
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) ? parsed : null
+  })
   const [page, setPage] = useState(1)
   const [perPage, setPerPage] = useState(PAGE_SIZE)
   const [sort, setSort] = useState('date')
@@ -92,14 +102,16 @@ export default function Finance() {
 
   // Load data
   const { data, isPending, error } = useQuery({
-    queryKey: ['finance-data', filterMonth, filterType, filterCategory, filterParticipant, filterQ, page, perPage, sort, dir],
+    queryKey: ['finance-data', filterMonth, filterType, filterCategory, filterParticipant, filterQ, filterCustomerId, filterDate, page, perPage, sort, dir],
     queryFn: async () => {
-      const params: Record<string, unknown> = { page, per_page: perPage, sort, dir }
+      const params: FinanceQueryParams = { page, per_page: perPage, sort, dir }
       if (filterMonth) params.month = filterMonth
       if (filterType) params.type = filterType
       if (filterCategory) params.category = filterCategory
       if (filterParticipant) params.participant = filterParticipant
       if (filterQ) params.q = filterQ
+      if (filterCustomerId) params.customer_id = filterCustomerId
+      if (filterDate) params.date = filterDate
       return financeApi.getData(params)
     },
     staleTime: 5_000,
@@ -169,7 +181,10 @@ export default function Finance() {
   }
 
   const resetFilters = () => {
-    setFilterMonth(''); setFilterType(''); setFilterCategory(''); setFilterParticipant(''); setFilterQ(''); setPage(1)
+    setFilterMonth(''); setFilterType(''); setFilterCategory(''); setFilterParticipant(''); setFilterQ('')
+    setFilterCustomerId(''); setFilterDate(''); setHighlightRecord(null)
+    setPage(1)
+    if (searchParams.toString()) setSearchParams({}, { replace: true })
   }
 
   const formatCurrency = (amount: number | null | undefined) => {
@@ -265,7 +280,34 @@ export default function Finance() {
 
       {/* Summary cards */}
       {data && (
-        <div className="grid grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
+          <Card className="rounded-xl border-primary-500/40"><CardContent className="p-5">
+            <p className="text-xs text-dark-300 uppercase tracking-wider">{t('finance.netCash')}</p>
+            <p className={`text-2xl font-bold ${data.summary.income - data.summary.expense >= 0 ? 'text-teal-400' : 'text-red-400'}`}>
+              {formatCurrency(data.summary.income - data.summary.expense)}
+            </p>
+            <p className="text-xs text-dark-400 mt-1">{t('finance.netCashHint')}</p>
+          </CardContent></Card>
+          <Card className="rounded-xl"><CardContent className="p-5">
+            <p className="text-xs text-dark-300 uppercase tracking-wider">{t('finance.turnover')}</p>
+            <p className="text-lg font-bold text-white">{formatCurrency(data.summary.turnover)}</p>
+            <p className="text-xs text-dark-400 mt-1" title={data.summary.gross_partial ? t('finance.partialHint') : undefined}>
+              {data.summary.gross_partial && (
+                <span className="text-amber-400 font-medium">{t('finance.partial')} · </span>
+              )}
+              {t('finance.turnoverHint')}
+            </p>
+          </CardContent></Card>
+          <Card className="rounded-xl"><CardContent className="p-5">
+            <p className="text-xs text-dark-300 uppercase tracking-wider">{t('finance.fees')}</p>
+            <p className="text-lg font-bold text-amber-400">{formatCurrency(data.summary.fees)}</p>
+            <p className="text-xs text-dark-400 mt-1" title={data.summary.gross_partial ? t('finance.partialHint') : undefined}>
+              {data.summary.gross_partial && (
+                <span className="text-amber-400 font-medium">{t('finance.partial')} · </span>
+              )}
+              {t('finance.feesHint')}
+            </p>
+          </CardContent></Card>
           <Card className="rounded-xl"><CardContent className="p-5">
             <p className="text-xs text-dark-300 uppercase tracking-wider">Доходы</p>
             <p className="text-lg font-bold text-green-400">{formatCurrency(data.summary.income)}</p>
@@ -277,11 +319,6 @@ export default function Finance() {
             <p className="text-xs text-dark-400 mt-1">Средний {formatCurrency(expenseAvg)} {PERIOD_LABELS[avgPeriod] || ''}</p>
           </CardContent></Card>
           <Card className="rounded-xl"><CardContent className="p-5">
-            <p className="text-xs text-dark-300 uppercase tracking-wider">Баланс</p>
-            <p className={`text-lg font-bold ${data.summary.balance >= 0 ? 'text-teal-400' : 'text-red-400'}`}>{formatCurrency(data.summary.balance)}</p>
-            <p className="text-xs text-dark-400 mt-1">Доходы − расходы</p>
-          </CardContent></Card>
-          <Card className="rounded-xl"><CardContent className="p-5">
             <p className="text-xs text-dark-300 uppercase tracking-wider">Операций</p>
             <p className="text-lg font-bold text-white">{data.summary.count}</p>
             <p className="text-xs text-dark-400 mt-1">Всего операций</p>
@@ -290,8 +327,8 @@ export default function Finance() {
       )}
 
       {isPending && (
-        <div className="grid grid-cols-4 gap-4">
-          {[1, 2, 3, 4].map(i => <Skeleton key={i} className="h-24 rounded-xl" />)}
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
+          {[1, 2, 3, 4, 5, 6].map(i => <Skeleton key={i} className="h-24 rounded-xl" />)}
         </div>
       )}
 
@@ -322,6 +359,26 @@ export default function Finance() {
 
         {/* ── Table Tab ── */}
         <TabsContent value="table" className="space-y-4">
+          {/* Deep-link filter chip */}
+          {(filterCustomerId || filterDate) && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs text-dark-300">{t('finance.activeFilter')}:</span>
+              {filterCustomerId && (
+                <Badge className="bg-primary-500/15 text-primary-300">
+                  {t('finance.filterCustomer', { id: filterCustomerId })}
+                </Badge>
+              )}
+              {filterDate && (
+                <Badge className="bg-primary-500/15 text-primary-300">
+                  {t('finance.filterDate', { date: filterDate })}
+                </Badge>
+              )}
+              <Button variant="ghost" size="sm" onClick={resetFilters}>
+                <X className="w-4 h-4" /> {t('finance.resetFilter')}
+              </Button>
+            </div>
+          )}
+
           {/* Filters */}
           {data && (
             <div className="flex items-center gap-3 flex-wrap">
@@ -425,8 +482,15 @@ export default function Finance() {
                   <TableBody>
                     {data.transactions.map(txn => {
                       const isAnomaly = showAnomalies && anomalySet.has(txn.id)
+                      const isHighlighted = highlightRecord !== null && txn.id === highlightRecord
                       return (
-                        <TableRow key={txn.id} className={isAnomaly ? 'bg-amber-500/10' : undefined}>
+                        <TableRow
+                          key={txn.id}
+                          className={[
+                            isAnomaly ? 'bg-amber-500/10' : '',
+                            isHighlighted ? 'ring-1 ring-inset ring-primary-500/50 bg-primary-500/5' : '',
+                          ].filter(Boolean).join(' ') || undefined}
+                        >
                           <TableCell>
                             <input type="checkbox" checked={selectedIds.has(txn.id)} onChange={() => toggleOne(txn.id)} />
                           </TableCell>
@@ -440,7 +504,19 @@ export default function Finance() {
                             </Badge>
                           </TableCell>
                           <TableCell className="text-sm text-dark-200">{txn.category}</TableCell>
-                          <TableCell className="text-sm text-dark-200">{txn.participant}</TableCell>
+                          <TableCell className="text-sm text-dark-200">
+                            {txn.customer_id != null ? (
+                              <Link
+                                to={'/bedolaga/customers/' + txn.customer_id}
+                                className="text-primary-400 hover:underline block max-w-[180px] truncate"
+                                title={txn.customer_name ?? txn.participant}
+                              >
+                                {txn.customer_name ?? txn.participant}
+                              </Link>
+                            ) : (
+                              txn.participant
+                            )}
+                          </TableCell>
                           <TableCell className="text-sm text-dark-300 max-w-[280px] truncate" title={txn.description}>{txn.description}</TableCell>
                           <TableCell className={`text-right font-semibold tabular-nums ${txn.type === 'income' ? 'text-green-400' : 'text-red-400'}`}>
                             {txn.type === 'income' ? '+' : '−'}{formatCurrency(txn.amount)}

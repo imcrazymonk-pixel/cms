@@ -28,6 +28,7 @@ from web.backend.core import outbound_proxy
 from web.backend.core.crypto import decrypt, encrypt
 from web.backend.core.database import get_db
 from web.backend.core.errors import E, api_error
+from web.backend.core.payment_links import link_pending
 from web.backend.core.request_utils import json_body
 from web.backend.core.settings_registry import REGISTRY_BY_KEY
 
@@ -201,7 +202,10 @@ async def _attach_record_id(db: AsyncSession, row_id: int, record_id: str) -> No
 
 
 async def _create_tx(db: AsyncSession, d: str, type_: str, category: str, participant: str,
-                     amount: float, description: str, record_id: str = "") -> int:
+                     amount: float, description: str, record_id: str = "", *,
+                     gross_amount: Optional[float] = None,
+                     fee_amount: Optional[float] = None,
+                     provider: Optional[str] = None) -> int:
     data: Dict[str, Any] = {
         "date": datetime.strptime(d, "%Y-%m-%d").date(),
         "type": type_,
@@ -212,6 +216,12 @@ async def _create_tx(db: AsyncSession, d: str, type_: str, category: str, partic
     }
     if record_id:
         data["record_id"] = record_id
+    if gross_amount is not None:
+        data["gross_amount"] = round(float(gross_amount), 2)
+    if fee_amount is not None:
+        data["fee_amount"] = round(float(fee_amount), 2)
+    if provider:
+        data["provider"] = provider
     cols = ", ".join(data.keys())
     ph = ", ".join(f":{k}" for k in data)
     res = await db.execute(text(f"INSERT INTO fin_transactions ({cols}) VALUES ({ph}) RETURNING id"), data)
@@ -327,6 +337,26 @@ async def _platega_preview(db: AsyncSession, merchant_id: str, secret: str, days
     return preview
 
 
+def _gross_fee_parts(net: float, gross: Any) -> Tuple[Optional[float], Optional[float]]:
+    """Return `(gross, fee)` when the statement carries a gross amount.
+
+    `amount` stays net (what the owner actually receives): the invariant for a
+    new payment row is `amount = gross_amount - fee_amount`.
+    """
+    try:
+        gross_value = round(float(gross), 2)
+        net_value = round(float(net), 2)
+    except (TypeError, ValueError):
+        return None, None
+    if gross_value <= 0:
+        return None, None
+    fee = round(gross_value - net_value, 2)
+    if fee < 0:
+        fee = 0.0
+        gross_value = net_value
+    return gross_value, fee
+
+
 async def _commit_platega(db: AsyncSession, preview_rows: List[dict], include_ids: List[str]) -> dict:
     existing_keys = await _existing_keys(db, PLATEGA_PARTICIPANT)
     existing_ids = await _existing_record_ids(db, PLATEGA_PARTICIPANT)
@@ -356,8 +386,11 @@ async def _commit_platega(db: AsyncSession, preview_rows: List[dict], include_id
                 skipped += 1
                 continue
         try:
+            net = float(t.get("amount") or 0)
+            gross, fee = _gross_fee_parts(net, t.get("gross"))
             await _create_tx(db, t["date"], "income", t["category"], t["participant"],
-                             float(t["amount"]), str(t.get("description") or ""), record_id)
+                             net, str(t.get("description") or ""), record_id,
+                             gross_amount=gross, fee_amount=fee, provider="platega")
             if record_id:
                 existing_ids.append(record_id)
             else:
@@ -419,12 +452,14 @@ async def _run_platega_sync(db: AsyncSession, source: str = "auto") -> Tuple[dic
             res = await _commit_platega(db, new_rows, [str(t["record_id"]) for t in new_rows])
             added, skipped = res["added"], res["skipped"]
         await _stitch_platega(db, preview)
+        linked = (await link_pending(db)).get("linked", 0)
         await _set(db, "platega_last_sync", datetime.now(timezone.utc).isoformat())
         await _set(db, "platega_last_error", "")
         await _set(db, "platega_last_sync_ok", "1")
         await _set(db, "platega_sync_lock", "")
         await db.commit()
-        return done(True, {"success": True, "added": added, "skipped": skipped, "new": len(new_rows)}, 200)
+        return done(True, {"success": True, "added": added, "skipped": skipped,
+                           "new": len(new_rows), "linked": linked}, 200)
     except Exception as e:
         await _set(db, "platega_sync_lock", "")
         await _set(db, "platega_last_error", str(e))
@@ -467,9 +502,10 @@ async def platega_import(request: Request, admin: AdminUser = Depends(get_curren
         return {"success": True, "added": 0, "skipped": 0}
     try:
         res = await _commit_platega(db, txn, include_ids)
+        linked = (await link_pending(db)).get("linked", 0)
         await _set(db, "platega_last_sync", datetime.now(timezone.utc).isoformat())
         await db.commit()
-        return {"success": True, "added": res["added"], "skipped": res["skipped"]}
+        return {"success": True, "added": res["added"], "skipped": res["skipped"], "linked": linked}
     except Exception as e:
         return api_error(500, E.INTERNAL_ERROR, f"Ошибка импорта: {e}")
 
@@ -687,9 +723,12 @@ async def _commit_yk(db: AsyncSession, preview_rows: List[dict], include_ids: Li
                 skipped += 1
                 continue
         try:
+            net = float(t.get("amount") or 0)
+            gross, fee = _gross_fee_parts(net, t.get("gross"))
             await _create_tx(db, str(t.get("date") or ""), "income", str(t.get("category") or "Прибыль"),
-                             str(t.get("participant") or YOOKASSA_PARTICIPANT), float(t.get("amount") or 0),
-                             str(t.get("description") or ""), record_id)
+                             str(t.get("participant") or YOOKASSA_PARTICIPANT), net,
+                             str(t.get("description") or ""), record_id,
+                             gross_amount=gross, fee_amount=fee, provider="yookassa")
             if record_id:
                 existing_ids.append(record_id)
             else:
@@ -751,12 +790,14 @@ async def _run_yk_sync(db: AsyncSession, source: str = "auto") -> Tuple[dict, in
             res = await _commit_yk(db, new_rows, [str(t["record_id"]) for t in new_rows])
             added, skipped = res["added"], res["skipped"]
         await _stitch_yk(db, preview)
+        linked = (await link_pending(db)).get("linked", 0)
         await _set(db, "yookassa_last_sync", datetime.now(timezone.utc).isoformat())
         await _set(db, "yookassa_last_error", "")
         await _set(db, "yookassa_last_sync_ok", "1")
         await _set(db, "yookassa_sync_lock", "")
         await db.commit()
-        return done(True, {"success": True, "added": added, "skipped": skipped, "new": len(new_rows)}, 200)
+        return done(True, {"success": True, "added": added, "skipped": skipped,
+                           "new": len(new_rows), "linked": linked}, 200)
     except Exception as e:
         await _set(db, "yookassa_sync_lock", "")
         await _set(db, "yookassa_last_error", str(e))
@@ -799,9 +840,10 @@ async def yk_import(request: Request, admin: AdminUser = Depends(get_current_adm
         return {"success": True, "added": 0, "skipped": 0}
     try:
         res = await _commit_yk(db, txn, include_ids)
+        linked = (await link_pending(db)).get("linked", 0)
         await _set(db, "yookassa_last_sync", datetime.now(timezone.utc).isoformat())
         await db.commit()
-        return {"success": True, "added": res["added"], "skipped": res["skipped"]}
+        return {"success": True, "added": res["added"], "skipped": res["skipped"], "linked": linked}
     except Exception as e:
         return api_error(500, E.INTERNAL_ERROR, f"Ошибка импорта: {e}")
 

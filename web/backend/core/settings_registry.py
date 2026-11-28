@@ -506,6 +506,12 @@ REGISTRY: List[SettingDef] = [
         sort_order=40,
     ),
     SettingDef(
+        "platega_fee_percent", "Комиссия эквайринга, %", "Platega", tab="integrations",
+        type="number", default="10", store="fin_settings", env_var="PLATEGA_FEE_PERCENT",
+        description="Оценка ставки для аналитики, если фактическая комиссия неизвестна",
+        sort_order=50,
+    ),
+    SettingDef(
         "platega_cron_token", "Cron-токен", "Platega", tab="integrations",
         type="secret", is_secret=True, default="", store="fin_settings",
         env_var="PLATEGA_CRON_TOKEN",

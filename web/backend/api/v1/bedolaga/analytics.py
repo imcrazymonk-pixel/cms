@@ -89,7 +89,10 @@ async def analytics_overview(
     history_days = max(days_back, months * 31)
     raw = await _load(history_days, refresh)
     engine = core.AnalyticsEngine(raw, price_days_back=days_back)
-    return engine.overview(month=report_month, months=months, basis=normalized_basis)
+    data = engine.overview(month=report_month, months=months, basis=normalized_basis)
+    # Acquiring fee estimate always comes from the finance settings registry.
+    data["kpis"].setdefault("fee_basis", "settings")
+    return data
 
 
 @router.get("/forecast")

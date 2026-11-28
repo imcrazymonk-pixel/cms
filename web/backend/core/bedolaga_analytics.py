@@ -41,6 +41,14 @@ MIN_PRICE_KOPEPS = 100
 MAX_PRICE_KOPEPS = 10_000_000
 MAX_OBSERVATIONS_PER_PERIOD = 50
 
+# Acquiring fees estimate (analytics only, actual per-row fee lives in CMS
+# `fin_transactions.fee_amount`). Rates come from the finance settings registry.
+DEFAULT_PLATEGA_FEE_PERCENT = 10.0
+DEFAULT_YOOKASSA_COMMISSIONS = {
+    "bank_card": 3.0, "sbp": 0.5, "yoo_money": 3.0, "sberbank": 3.0,
+    "tinkoff_bank": 3.0, "mobile": 6.0, "cash": 3.0, "qiwi": 3.0,
+}
+
 SNAPSHOT_TTL = 60.0
 
 _DAY_SECONDS = 86_400
@@ -888,6 +896,7 @@ class RawData:
     full_stats: Optional[dict]
     fetched_at: datetime
     warnings: list[dict] = field(default_factory=list)
+    fee_rates: dict = field(default_factory=dict)
 
     @property
     def partial(self) -> bool:
@@ -1031,6 +1040,77 @@ async def fetch_full_stats(client: Any = None, *, timeout: float = 10.0) -> Opti
         return None
 
 
+def default_fee_rates() -> dict:
+    """Settings fallback used when `fin_settings` cannot be read."""
+    commissions = [float(v) for v in DEFAULT_YOOKASSA_COMMISSIONS.values() if float(v) >= 0]
+    yookassa = sum(commissions) / len(commissions) if commissions else 3.0
+    return {
+        "platega_fee_percent": DEFAULT_PLATEGA_FEE_PERCENT,
+        "yookassa_fee_percent": round(yookassa, 4),
+        "fee_basis": "settings",
+    }
+
+
+def _fee_rates_from_settings(values: dict[str, Any]) -> dict:
+    """Parse `platega_fee_percent` + `yookassa_commissions` (soft defaults)."""
+    rates = default_fee_rates()
+
+    raw_platega = values.get("platega_fee_percent")
+    if raw_platega not in (None, ""):
+        try:
+            value = float(raw_platega)
+        except (TypeError, ValueError):
+            value = DEFAULT_PLATEGA_FEE_PERCENT
+        if 0 <= value <= 100:
+            rates["platega_fee_percent"] = value
+
+    raw_commissions = values.get("yookassa_commissions")
+    commissions = dict(DEFAULT_YOOKASSA_COMMISSIONS)
+    if raw_commissions:
+        try:
+            parsed = json.loads(raw_commissions) if isinstance(raw_commissions, str) else raw_commissions
+            if isinstance(parsed, dict):
+                for key, value in parsed.items():
+                    try:
+                        percent = float(value)
+                    except (TypeError, ValueError):
+                        continue
+                    if 0 <= percent <= 100:
+                        commissions[str(key)] = percent
+        except (TypeError, ValueError):
+            pass
+    values_only = [v for v in commissions.values() if v >= 0]
+    if values_only:
+        # Weighted by the configured method mix; without per-method volumes the
+        # weights are equal, which is the best available settings-only estimate.
+        rates["yookassa_fee_percent"] = round(sum(values_only) / len(values_only), 4)
+    return rates
+
+
+async def _load_fee_rates() -> dict:
+    """Read acquiring rates from CMS `fin_settings`; never raises."""
+    try:
+        from sqlalchemy import text  # lazy: keep module import light
+
+        from web.backend.core.database import get_session_factory
+
+        factory = await get_session_factory()
+        async with factory() as session:
+            result = await asyncio.wait_for(
+                session.execute(text(
+                    "SELECT setting_key, setting_value FROM fin_settings "
+                    "WHERE setting_key IN ('platega_fee_percent', 'yookassa_commissions')"
+                )),
+                timeout=2.0,
+            )
+            rows = result.fetchall()
+        values = {row.setting_key: row.setting_value for row in rows}
+        return _fee_rates_from_settings(values)
+    except Exception as exc:  # noqa: BLE001 — analytics must not depend on settings
+        logger.debug("Fee rates fallback to defaults: %s", _error_text(exc))
+        return default_fee_rates()
+
+
 async def _load_raw_data(days_back: int) -> RawData:
     fetched_at = now_msk()
     date_from = (fetched_at - timedelta(days=max(1, int(days_back)))).date().isoformat()
@@ -1039,9 +1119,10 @@ async def _load_raw_data(days_back: int) -> RawData:
     users_task = fetch_all_users()
     tx_task = fetch_all_transactions(date_from=date_from)
     stats_task = fetch_full_stats()
+    fee_task = _load_fee_rates()
 
-    bot_result, users, transactions, full_stats = await asyncio.gather(
-        tariffs_task, users_task, tx_task, stats_task, return_exceptions=True
+    bot_result, users, transactions, full_stats, fee_rates = await asyncio.gather(
+        tariffs_task, users_task, tx_task, stats_task, fee_task, return_exceptions=True
     )
 
     if isinstance(users, BaseException):
@@ -1062,6 +1143,9 @@ async def _load_raw_data(days_back: int) -> RawData:
 
     if isinstance(full_stats, BaseException):
         full_stats = None
+
+    if not isinstance(fee_rates, dict):
+        fee_rates = default_fee_rates()
 
     warnings: list[dict] = []
     if users.partial:
@@ -1100,6 +1184,7 @@ async def _load_raw_data(days_back: int) -> RawData:
         full_stats=full_stats if isinstance(full_stats, dict) else None,
         fetched_at=fetched_at,
         warnings=warnings,
+        fee_rates=fee_rates,
     )
 
 
@@ -1334,6 +1419,43 @@ class AnalyticsEngine:
             "renewal_proxy": proxy,
             "avg_payment_kopeks": int(round(received / count)) if count else None,
         }
+
+    def _fee_percent_for(self, tx: dict) -> Optional[float]:
+        """Acquiring rate for one payment; None when the provider is unknown."""
+        rates = self.raw.fee_rates or {}
+        method = str(tx.get("payment_method") or "").casefold()
+        description = str(tx.get("description") or "").casefold()
+        haystack = f"{method} {description}"
+        if "platega" in haystack:
+            try:
+                return float(rates.get("platega_fee_percent", DEFAULT_PLATEGA_FEE_PERCENT))
+            except (TypeError, ValueError):
+                return DEFAULT_PLATEGA_FEE_PERCENT
+        if "yookassa" in haystack or "юkassa" in haystack or "юкасса" in haystack or method.startswith("yoo"):
+            default = default_fee_rates()["yookassa_fee_percent"]
+            try:
+                return float(rates.get("yookassa_fee_percent", default))
+            except (TypeError, ValueError):
+                return float(default)
+        return None
+
+    def _fees_estimate(self, start: datetime, end: datetime) -> int:
+        """Estimated acquiring fees for payments in `[start, end)`."""
+        fees = 0.0
+        for tx in self.transactions:
+            if str(tx.get("type") or "") != "subscription_payment":
+                continue
+            if tx.get("is_completed") is False:
+                continue
+            created = parse_ts(tx.get("created_at"))
+            if created is None or not (start <= created < end):
+                continue
+            percent = self._fee_percent_for(tx)
+            if percent is None:
+                continue
+            amount = abs(_to_int(tx.get("amount_kopeks")) or 0)
+            fees += amount * percent / 100.0
+        return int(round(fees))
 
     def _accrual(self, start: datetime, end: datetime) -> tuple[Optional[int], int]:
         total = 0
@@ -1656,6 +1778,8 @@ class AnalyticsEngine:
         accrual_month, accrual_month_unknown = self._accrual(start, end)
         accrual_current, accrual_current_unknown = self._accrual(current_start, current_end)
         current_cash = self._monthly_transaction_stats(current_start, current_end)
+        fees_current = self._fees_estimate(current_start, current_end)
+        gross_current = current_cash["cash_received_kopeks"]
 
         rows, _totals = self._market(month)
         by_tariff = [
@@ -1733,6 +1857,13 @@ class AnalyticsEngine:
                 "accrual_month_unknown_subscriptions": accrual_month_unknown,
                 "cash_received_current_month_kopeks": current_cash["cash_received_kopeks"],
                 "cash_received_month_kopeks": cash_month["cash_received_kopeks"],
+                "gross_received_kopeks": gross_current,
+                "gross_received_rubles": _rubles(gross_current),
+                "fees_estimate_kopeks": fees_current,
+                "fees_estimate_rubles": _rubles(fees_current),
+                "net_received_kopeks": gross_current - fees_current,
+                "net_received_rubles": _rubles(gross_current - fees_current),
+                "fee_basis": "settings",
                 "payments_current_month": current_cash["payments_count"],
                 "active_paid_clients": coverage["clients_with_paid"],
                 "active_paid_subscriptions": len(self._paid_subs),
