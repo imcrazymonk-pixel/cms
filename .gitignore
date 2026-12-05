@@ -87,3 +87,7 @@ _tgexport_normalized.json
 _marker_counts.json
 _prefixes.json
 _service_msgs.json
+
+# Секреты и дампы — не в git
+/db/prod_data.sql
+/web/frontend/dist/**/*.js.map

@@ -43,6 +43,22 @@ _SETTINGS_ALLOWED = [
     "yookassa_shop_id", "yookassa_secret_key", "yookassa_days_back", "yookassa_auto_sync",
 ]
 
+# Публичные (несекретные) ключи, которые разрешено отдавать в GET /settings.
+_SETTINGS_PUBLIC_KEYS = [
+    "currency", "decimals", "auto_refresh", "avg_period",
+    "avg_exclude_categories", "avg_exclude_income_keywords", "avg_exclude_expense_keywords",
+    "quick_categories", "quick_participants",
+    "platega_merchant_id", "platega_days_back", "platega_auto_sync", "platega_fee_percent",
+    "platega_last_sync", "platega_last_error", "platega_last_sync_ok",
+    "yookassa_shop_id", "yookassa_days_back", "yookassa_auto_sync", "yookassa_commissions",
+    "yookassa_last_sync", "yookassa_last_error", "yookassa_last_sync_ok",
+]
+# Секретные ключи -> булев флаг «значение задано» (само значение наружу не отдаётся).
+_SETTINGS_SECRET_FLAGS = {
+    "platega_secret": "platega_secret_set",
+    "yookassa_secret_key": "yookassa_secret_set",
+}
+
 
 # ── helpers ───────────────────────────────────────────────────────────
 
@@ -442,14 +458,14 @@ async def api_data(
                 "auto_refresh": int(g("auto_refresh", 0) or 0),
                 "avg_period": g("avg_period", "day"),
                 "platega_merchant_id": g("platega_merchant_id"),
-                "platega_secret_raw": decrypt(g("platega_secret")),
+                "platega_secret_set": bool(decrypt(g("platega_secret"))),
                 "platega_days_back": int(g("platega_days_back", 150) or 150),
                 "platega_auto_sync": int(g("platega_auto_sync", 0) or 0),
                 "platega_last_sync": g("platega_last_sync"),
                 "platega_last_error": g("platega_last_error"),
                 "platega_last_sync_ok": int(g("platega_last_sync_ok", 0) or 0),
                 "yookassa_shop_id": g("yookassa_shop_id"),
-                "yookassa_secret_raw": decrypt(g("yookassa_secret_key")),
+                "yookassa_secret_set": bool(decrypt(g("yookassa_secret_key"))),
                 "yookassa_days_back": int(g("yookassa_days_back", 30) or 30),
                 "yookassa_auto_sync": int(g("yookassa_auto_sync", 0) or 0),
                 "yookassa_last_sync": g("yookassa_last_sync"),
@@ -835,7 +851,12 @@ def _csv_type(v: str) -> str:
 
 @router.get("/settings")
 async def api_settings_get(admin: AdminUser = Depends(get_current_admin), db: AsyncSession = Depends(get_db)):
-    return await _fin_settings(db)
+    raw = await _fin_settings(db)
+    # Никогда не отдаём весь raw-словарь: только несекретные ключи + флаги наличия секретов.
+    out = {k: raw[k] for k in _SETTINGS_PUBLIC_KEYS if k in raw}
+    for secret_key, flag_key in _SETTINGS_SECRET_FLAGS.items():
+        out[flag_key] = bool(raw.get(secret_key))
+    return out
 
 
 @router.post("/settings")

@@ -5,15 +5,22 @@
     Загружает 20+ файлов на сервер по FTP.
     Использует встроенный .NET FTP-клиент Windows (System.Net.WebClient).
 .NOTES
-    ЗАПОЛНИ ПЕРЕМЕННЫЕ $ftpHost, $ftpUser, $ftpPass, $remoteRoot ПЕРЕД ЗАПУСКОМ
+    Креды читаются из переменных окружения HEXAVEIL_FTP_HOST / HEXAVEIL_FTP_USER / HEXAVEIL_FTP_PASS.
+    Реальные значения в файле не хранятся.
 #>
 
-# ── FTP ДАННЫЕ ──
-$ftpHost    = "hexaveil.xyz"             # SprintHost — пробуем через домен
+# ── FTP ДАННЫЕ (из переменных окружения) ──
+$ftpHost    = $env:HEXAVEIL_FTP_HOST     # SprintHost — домен или IP
 $ftpPort    = 21                         # Стандартный FTP порт
-$ftpUser    = "***REMOVED***"                # Логин
-$ftpPass    = "***REMOVED***"              # Пароль
+$ftpUser    = $env:HEXAVEIL_FTP_USER
+$ftpPass    = $env:HEXAVEIL_FTP_PASS
 $remoteRoot = "/domains/hexaveil.xyz/public_html"  # Корень сайта
+
+if ([string]::IsNullOrWhiteSpace($ftpHost) -or
+    [string]::IsNullOrWhiteSpace($ftpUser) -or
+    [string]::IsNullOrWhiteSpace($ftpPass)) {
+    throw "FTP-креды не заданы. Установите HEXAVEIL_FTP_HOST, HEXAVEIL_FTP_USER, HEXAVEIL_FTP_PASS перед запуском."
+}
 
 # ── Локальный корень проекта ──
 $localRoot  = "C:\Users\Andre\Desktop\VPN\NewWeb"

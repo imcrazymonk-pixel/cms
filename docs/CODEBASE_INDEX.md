@@ -192,7 +192,7 @@ POST /admin/diagnostics/api/collect  req: AUTH -> ⚠ {success:true,message}; 40
 
 ```
 GET  /admin/finance/api/data            req: AUTH + q{page=1,per_page=25,sort=date,dir=desc,month,since,until,type,category,participant,q,customer_id,date}
-                                        -> ⚠ БЕЗ success: {summary,averages,chart{daily,weekly,monthly,yearly},categories[],transactions[],pagination,settings,all_months,all_categories,all_participants,anomalies}; 500 -> {"error":str}
+                                        -> ⚠ БЕЗ success: {summary,averages,chart{daily,weekly,monthly,yearly},categories[],transactions[],pagination,settings{currency,decimals,auto_refresh,avg_period,platega_*,yookassa_*,platega_secret_set:bool,yookassa_secret_set:bool},all_months,all_categories,all_participants,anomalies}; 500 -> {"error":str}
                                         summary = {income,expense,balance,count,turnover,fees,gross_partial}
                                           income/expense/balance — НЕТТО (amount = что реально пришло);
                                           turnover = Σ gross_amount (fallback amount), fees = Σ fee_amount;
@@ -211,7 +211,7 @@ POST /admin/finance/api/bulk/description req: AUTH + {ids[],description} -> ⚠ 
 GET  /admin/finance/api/export/csv       req: AUTH + те же фильтры -> CSV (text/csv; BOM; ';'; header date;type;category;participant;amount;description;record_id)
 POST /admin/finance/api/export/selected  req: AUTH + {ids[]} -> CSV (finance_selected_*.csv)
 POST /admin/finance/api/import           req: AUTH + multipart file -> ⚠ {"success":true,"imported","skipped","errors":[]}
-GET  /admin/finance/api/settings         req: AUTH -> ⚠ raw dict fin_settings (без конверта)
+GET  /admin/finance/api/settings         req: AUTH ->  ⚠ {несекретные ключи + platega_secret_set:bool,yookassa_secret_set:bool} (без конверта; raw-секреты НЕ отдаются)
 POST /admin/finance/api/settings         req: AUTH + subset(currency,decimals,auto_refresh,avg_period,avg_exclude_*,quick_*,platega_*,yookassa_*) -> ⚠ {"success":true}
                                         platega_fee_percent (0..100, default 10) — оценка ставки для аналитики, type=number, store=fin_settings, env PLATEGA_FEE_PERCENT
 ```
@@ -223,13 +223,13 @@ POST /admin/finance/api/platega/preview      req: AUTH + {merchant_id?,secret?,d
 POST /admin/finance/api/platega/import       req: AUTH + {transactions:[{<preview-row>, include, record_id}]} -> ⚠ {"success":true,"added","skipped","linked"}
 POST /admin/finance/api/platega/sync         req: AUTH -> ⚠ {success,added,skipped,new,linked[,skipped_lock]}
 GET  /admin/finance/api/platega/cron-sync    req: НЕТ AUTH; q{token} -> ⚠ {"success":true,"added","skipped","new","cron":true}; 403 {"success":false,"error":"forbidden"}
-GET  /admin/finance/api/platega/settings     req: AUTH -> ⚠ raw {merchant_id,secret:"***"+last4,secret_raw,days_back,auto_sync,last_sync,last_sync_ok,last_error}
+GET  /admin/finance/api/platega/settings     req: AUTH -> ⚠ raw {merchant_id,secret:"***"+last4,has_secret:bool,days_back,auto_sync,last_sync,last_sync_ok,last_error}
 POST /admin/finance/api/platega/settings     req: AUTH + {merchant_id?,secret?,days_back?,auto_sync?} -> ⚠ {"success":true}
 POST /admin/finance/api/yookassa/preview     req: AUTH + {shop_id?,secret?,days_back?=30 (1..730)} -> ⚠ {"success":true,"transactions":[{record_id,date,type,participant,category,amount,gross,description,status,method,method_label,commission_pct}]}
 POST /admin/finance/api/yookassa/import      req: AUTH + {transactions:[{<preview-row>, include}]} -> ⚠ {"success":true,"added","skipped","linked"}
 POST /admin/finance/api/yookassa/sync        req: AUTH -> ⚠ {success,added,skipped,new,linked[,skipped_lock]}
 GET  /admin/finance/api/yookassa/cron-sync   req: НЕТ AUTH; q{token} -> ⚠ {"success":true,"added","skipped","new","cron":true}
-GET  /admin/finance/api/yookassa/settings    req: AUTH -> ⚠ raw {shop_id,secret,secret_raw,days_back,auto_sync,commissions{bank_card,sbp,yoo_money,sberbank,tinkoff_bank,mobile,cash,qiwi},last_sync,last_sync_ok,last_error}
+GET  /admin/finance/api/yookassa/settings    req: AUTH -> ⚠ raw {shop_id,secret,has_secret:bool,days_back,auto_sync,commissions{bank_card,sbp,yoo_money,sberbank,tinkoff_bank,mobile,cash,qiwi},last_sync,last_sync_ok,last_error}
 POST /admin/finance/api/yookassa/settings    req: AUTH + {shop_id?,secret?,days_back?,auto_sync?,commissions{}} -> ⚠ {"success":true}
 GET  /admin/finance/api/sync/history         req: AUTH + q{provider:platega|yookassa (required),limit=20 (1..100)} -> W<[{id,created_at,level,channel,message,category,source,context}]>
 GET  /admin/finance/api/sync/status          req: AUTH -> ⚠ {"success":true,"providers":[{provider,configured,auto_sync,interval,last_sync,last_sync_ok,last_error,next_run,lock_active}]}

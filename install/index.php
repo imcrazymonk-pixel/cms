@@ -515,7 +515,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['step'])) {
                     <input type="hidden" name="db_host" value="<?= htmlspecialchars($dbData['db_host'] ?? '') ?>">
                     <input type="hidden" name="db_name" value="<?= htmlspecialchars($dbData['db_name'] ?? '') ?>">
                     <input type="hidden" name="db_user" value="<?= htmlspecialchars($dbData['db_user'] ?? '') ?>">
-                    <input type="hidden" name="db_pass" value="<?= htmlspecialchars($dbData['db_pass'] ?? '') ?>">
+                    <?php /* Пароль БД не переотправляем: он уже сохранён в $_SESSION['install_data'] */ ?>
 
                     <div class="form-group">
                         <label>Логин</label>

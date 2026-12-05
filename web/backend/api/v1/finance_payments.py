@@ -535,7 +535,7 @@ async def platega_settings(admin: AdminUser = Depends(get_current_admin), db: As
     return {
         "merchant_id": _g(s, "platega_merchant_id"),
         "secret": ("***" + secret[-4:]) if secret else "",
-        "secret_raw": secret,
+        "has_secret": bool(secret),
         "days_back": int(_g(s, "platega_days_back", "150") or 150),
         "auto_sync": int(_g(s, "platega_auto_sync", "0") or 0),
         "last_sync": _g(s, "platega_last_sync"),
@@ -873,7 +873,7 @@ async def yk_settings(admin: AdminUser = Depends(get_current_admin), db: AsyncSe
     return {
         "shop_id": _g(s, "yookassa_shop_id"),
         "secret": ("***" + secret[-4:]) if secret else "",
-        "secret_raw": secret,
+        "has_secret": bool(secret),
         "days_back": int(_g(s, "yookassa_days_back", "30") or 30),
         "auto_sync": int(_g(s, "yookassa_auto_sync", "0") or 0),
         "commissions": _commissions(_g(s, "yookassa_commissions")),
