@@ -167,6 +167,13 @@ POST /api/media/upload  req: AUTH + multipart(file|image|upload) -> W<{path,url,
                         # allowlist: jpg,jpeg,png,gif,webp,svg,mp4,mp3,ogg; лимит MEDIA_MAX_MB (env, default 50)
                         # потоковая запись чанками 1 MiB; превышение -> 413 + удаление частичного файла
 POST /api/media/delete  req: AUTH + {path} -> ⚠ {"success":true} (всегда)
+POST /api/media/rename  req: AUTH + {path,name} -> W<{path,url,name,size,modified,mime_type}>
+                        # path: внутри settings.upload_dir, опц. префикс /public/uploads/;
+                        # traversal/абсолютный/.. /\\/NUL -> 400 INVALID_INPUT; нет файла -> 404 NOT_FOUND
+                        # name: trim, пробелы->-, Unicode-буквы/цифры/_/-/.; расширение всегда исходного файла
+                        # коллизия -> 409 ALREADY_EXISTS; best-effort каскад ссылок в БД (savepoint на таблицу):
+                        # posts/pages/widgets/settings — только /public/uploads/<rel> (raw + quote(rel));
+                        # support_template.media_path — bare <rel>
 ```
 
 ## 1.15 `api/v1/public.py` — tags `public` (без AUTH)
@@ -1245,6 +1252,7 @@ interface MediaItem { path:string; url:string; name:string; size:number; modifie
 mediaApi.list(): P                                      // GET /api/media
 mediaApi.upload(formData: FormData): P                  // POST /api/media/upload (multipart/form-data)
 mediaApi.delete(path: string): P                        // POST /api/media/delete {path}
+mediaApi.rename(path: string, name: string): P          // POST /api/media/rename {path,name}
 ```
 
 ## 3.9 `settings.ts`
@@ -2055,9 +2063,9 @@ tooltip.tsx        -> Tooltip, TooltipTrigger, TooltipContent, TooltipProvider
 Источник данных: `@/config/navigation` (`NavigationEntry = NavItem | NavGroup | NavSection`), рендер в порядке массива + динамические внешние ссылки из `useSidebarLinksStore`.
 
 ```
-Секция «Главное»:    Дашборд / (LayoutDashboard)
+Секция «Главное»:    Дашборд / (LayoutDashboard) · Медиа /media (Image)
 Группа «Сайт» (Globe): Посты /posts (FileText) · Категории /posts/categories (Folder) · Страницы /pages (File)
-                     Меню /menus (Menu) · Медиа /media (Image) · Виджеты /widgets (Puzzle)
+                     Меню /menus (Menu) · Виджеты /widgets (Puzzle)
 Секция «Финансы»:    Финансы /finance (Wallet)
 Секция «Bedolaga»:   группа «Bedolaga Bot» (Bot)
                      Дашборд /bedolaga (BarChart3) · Клиенты /bedolaga/customers (Users) · Тарифы /bedolaga/tariffs (BadgeCheck)

@@ -57,13 +57,13 @@ type NavigationEntry = NavItem | NavGroup | NavSection
 const navigation: NavigationEntry[] = [
   { type: 'section', name: 'Главное' },
   { name: 'Дашборд', href: '/', icon: LayoutDashboard, permission: null },
+  { name: 'Медиа', href: '/media', icon: Image, permission: null },
 
   { type: 'group', name: 'Сайт', icon: Globe, items: [
       { name: 'Посты', href: '/posts', icon: FileText, permission: null },
       { name: 'Категории', href: '/posts/categories', icon: Folder, permission: null },
       { name: 'Страницы', href: '/pages', icon: File, permission: null },
       { name: 'Меню', href: '/menus', icon: Menu, permission: null },
-      { name: 'Медиа', href: '/media', icon: Image, permission: null },
       { name: 'Виджеты', href: '/widgets', icon: Puzzle, permission: null },
   ]},
 

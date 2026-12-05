@@ -4,9 +4,12 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { QueryError } from '@/components/QueryError'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { Image, Trash2, RefreshCw, Upload, ExternalLink, Play, Music, FileText } from 'lucide-react'
+import { Image, Trash2, RefreshCw, Upload, ExternalLink, Play, Music, FileText, Pencil } from 'lucide-react'
 import { toastMutationError } from '@/lib/mutationToast'
 
 const MEDIA_ACCEPT = '.jpg,.jpeg,.png,.gif,.webp,.svg,.mp4,.mp3,.ogg'
@@ -93,6 +96,9 @@ export default function MediaList() {
   const [error, setError] = useState<string | null>(null)
   const [uploading, setUploading] = useState(false)
   const [deletePath, setDeletePath] = useState<string | null>(null)
+  const [renamePath, setRenamePath] = useState<string | null>(null)
+  const [renameName, setRenameName] = useState('')
+  const [renaming, setRenaming] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const load = async () => {
@@ -133,6 +139,32 @@ export default function MediaList() {
       load()
     } catch (err) {
       toastMutationError(err, 'Не удалось удалить файл')
+    }
+  }
+
+  const openRename = (file: MediaItem) => {
+    setRenamePath(file.path)
+    setRenameName(file.name)
+  }
+
+  const closeRename = () => {
+    setRenamePath(null)
+    setRenameName('')
+  }
+
+  const doRename = async () => {
+    if (!renamePath) return
+    const name = renameName.trim()
+    if (!name) return
+    setRenaming(true)
+    try {
+      await mediaApi.rename(renamePath, name)
+      closeRename()
+      load()
+    } catch (err) {
+      toastMutationError(err, 'Не удалось переименовать файл')
+    } finally {
+      setRenaming(false)
     }
   }
 
@@ -193,6 +225,9 @@ export default function MediaList() {
                         <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => window.open(file.url, '_blank')} title="Открыть">
                           <ExternalLink className="w-3.5 h-3.5" />
                         </Button>
+                        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openRename(file)} title="Переименовать">
+                          <Pencil className="w-3.5 h-3.5" />
+                        </Button>
                         <Button variant="ghost" size="icon" className="h-7 w-7 text-red-400" onClick={() => setDeletePath(file.path)} title="Удалить">
                           <Trash2 className="w-3.5 h-3.5" />
                         </Button>
@@ -209,6 +244,34 @@ export default function MediaList() {
       {!isPending && !error && (
         <div className="text-sm text-dark-300">Всего: <strong className="text-white">{data.length}</strong></div>
       )}
+
+      <Dialog open={renamePath !== null} onOpenChange={(v) => { if (!v) closeRename() }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Переименовать файл</DialogTitle></DialogHeader>
+          <form
+            onSubmit={(e) => { e.preventDefault(); doRename() }}
+            className="space-y-4 py-4"
+          >
+            <div className="space-y-2">
+              <Label htmlFor="media-rename-name">Название</Label>
+              <Input
+                id="media-rename-name"
+                value={renameName}
+                onChange={(e) => setRenameName(e.target.value)}
+                placeholder="Новое имя файла"
+                autoFocus
+              />
+              <p className="text-xs text-dark-300">Расширение сохранится автоматически</p>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="ghost" onClick={closeRename}>Отмена</Button>
+              <Button type="submit" variant="default" disabled={!renameName.trim() || renaming}>
+                {renaming ? 'Сохранение…' : 'Сохранить'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <ConfirmDialog
         open={deletePath !== null}

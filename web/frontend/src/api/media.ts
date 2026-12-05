@@ -20,4 +20,6 @@ export const mediaApi = {
     }).then(r => r.data),
   delete: (path: string) =>
     api.post('/media/delete', { path }).then(r => r.data),
+  rename: (path: string, name: string) =>
+    api.post('/media/rename', { path, name }).then(r => r.data),
 }
