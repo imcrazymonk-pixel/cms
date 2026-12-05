@@ -8,6 +8,7 @@ class MediaItemResponse(BaseModel):
     name: str
     size: int
     modified: int
+    mime_type: str | None = None
 
 
 class MediaDeleteRequest(BaseModel):

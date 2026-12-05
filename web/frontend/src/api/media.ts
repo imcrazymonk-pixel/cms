@@ -7,6 +7,8 @@ export interface MediaItem {
   name: string
   size: number
   modified: number
+  /** MIME-тип, вычисленный бэкендом (nullable для старых ответов). */
+  mime_type?: string | null
 }
 
 export const mediaApi = {

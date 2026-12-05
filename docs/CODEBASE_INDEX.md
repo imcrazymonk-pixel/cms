@@ -162,8 +162,10 @@ POST /api/notifications/mark-read     req: AUTH (тело не читается)
 ## 1.14 `api/v1/media.py` — tags `media`
 
 ```
-GET  /api/media         req: AUTH -> W<[{path,url,name,size,modified}]>
-POST /api/media/upload  req: AUTH + multipart(file|image|upload) -> W<{path,url,name}>
+GET  /api/media         req: AUTH -> W<[{path,url,name,size,modified,mime_type}]>
+POST /api/media/upload  req: AUTH + multipart(file|image|upload) -> W<{path,url,name,size,mime_type}>
+                        # allowlist: jpg,jpeg,png,gif,webp,svg,mp4,mp3,ogg; лимит MEDIA_MAX_MB (env, default 50)
+                        # потоковая запись чанками 1 MiB; превышение -> 413 + удаление частичного файла
 POST /api/media/delete  req: AUTH + {path} -> ⚠ {"success":true} (всегда)
 ```
 
@@ -445,6 +447,11 @@ POST /api/support/attachments                req: AUTH + multipart file -> W<{to
                                              # allowlist расширений/mime; лимит из support_media_max_mb (1..50, дефолт 8 МБ),
                                              # превышение -> 413 FILE_TOO_LARGE; глобальный потолок middleware/nginx — 64 МБ
                                              # upload-токен живёт 24ч (env SUPPORT_UPLOAD_TOKEN_TTL_HOURS)
+POST /api/support/attachments/from-media     req: AUTH + {path 1..1024} -> W<{token,media_type,mime_type,original_name,bytes,sha256,url}>
+                                             # импорт файла медиатеки в support-вложение (свежий up_<token> на каждую отправку)
+                                             # path: rel внутри upload_dir либо /public/uploads/<rel>; allowlist чата (svg нельзя)
+                                             # traversal/symlink/абсолют -> 400 INVALID_MEDIA_PATH; нет файла -> 404 MEDIA_NOT_FOUND;
+                                             # тип вне allowlist/svg -> 400 UNSUPPORTED_MEDIA; > upload_max_size -> 413 MEDIA_TOO_LARGE
 GET  /api/support/attachments/{id}           req: AUTH + q{download=false,conversation_id?} -> FileResponse
                                              # ACL: attachment → message → conversation (INNER JOIN); битая связка или чужой conversation_id -> 404
 GET  /api/support/sla/policies               req: AUTH -> W<{items:[{name,first_response_minutes,resolution_minutes}]}>
@@ -455,10 +462,16 @@ GET  /api/support/sla/overview               req: AUTH + q{days 7..90=7} -> W<{p
                                              events:[{id,conversation_id,kind,due_at,notified_at,breached_at,subject,priority,status,
                                              assignee_id,overdue_minutes}]}>  # overdue_minutes < 0 — «до дедлайна»
 GET  /api/support/templates                  req: AUTH + q{q?<=200, category?<=64, page>=1=1, per_page 1..100=50}
-                                             -> W<{items:[{id,shortcut,title,body,category,uses,created_by,created_at,updated_at}],total,page,per_page}>
-POST /api/support/templates                  req: AUTH + {shortcut ^[a-z0-9][a-z0-9_-]{0,31}$, title 1..120, body 1..4000, category?<=64}
+                                             -> W<{items:[{id,shortcut,title,body,category,uses,created_by,created_at,updated_at,
+                                                    media_path,media_mime,media_name,media_type,media_size,media_url}],total,page,per_page}>
+POST /api/support/templates                  req: AUTH + {shortcut ^[a-z0-9][a-z0-9_-]{0,31}$, title 1..120, body 1..4000, category?<=64,
+                                                media_path?<=1024}
                                              -> W<template>; дубль shortcut -> 409 TEMPLATE_EXISTS; аудит template.create
-PUT  /api/support/templates/{id}             req: AUTH + TemplateIn -> W<template>; нет шаблона -> 404 NOT_FOUND; дубль -> 409 TEMPLATE_EXISTS
+                                             # media_* вычисляются сервером по файлу; allowlist шаблонов: jpg/jpeg/png/gif/mp4
+                                             # (photo|animation|video); svg/webp/аудио/документы -> 400 INVALID_INPUT
+                                             # media_path=null очищает медиа; media_url = /public/uploads/<media_path>
+PUT  /api/support/templates/{id}             req: AUTH + TemplateIn (media_path?; отсутствие поля не сбрасывает медиа)
+                                             -> W<template>; нет шаблона -> 404 NOT_FOUND; дубль -> 409 TEMPLATE_EXISTS
 DELETE /api/support/templates/{id}           req: AUTH -> W<{deleted:true}>; нет шаблона -> 404 NOT_FOUND; аудит template.delete
 POST /api/support/templates/{id}/use         req: AUTH -> W<{id,uses}>  # uses = uses + 1, updated_at не меняется
 GET  /api/support/customers/{customer_id}/notes req: AUTH -> W<{items:[{id,text,actor_id,actor_name,created_at}]}>  # новые сверху
@@ -593,7 +606,7 @@ class WidgetCreate:                    area:str="footer"; title:str(1..); conten
 class WidgetUpdate:                    area/title/content:Optional[str]=None; sort_order:Optional[int]=None
 
 # media.py
-class MediaItemResponse:               path:str; url:str; name:str; size:int; modified:int
+class MediaItemResponse:               path:str; url:str; name:str; size:int; modified:int; mime_type:str|None=None
 class MediaDeleteRequest:              path:str
 
 # theme.py
@@ -933,6 +946,10 @@ ensure_support_schema()  # применяет по порядку 004-support-fo
                          # 008-support-stage-c.sql (Этап C): support_message.author_id, support_template.category/created_by/
                          #   updated_at, support_sla_event(id,conversation_id,kind,due_at,breached_at,notified_at,closed_at;
                          #   UNIQUE(conversation_id,kind); partial idx due WHERE notified_at IS NULL AND closed_at IS NULL)
+                         # 009 «медиа шаблонов» — inline DDL в schema.py (_TEMPLATE_MEDIA_SQL, файла нет: db/postgres/*
+                         #   закрыт для записи агентам): support_template.media_path/media_mime/media_name/media_type/
+                         #   media_size + CHECK(media_type IS NULL OR media_type IN ('photo','animation','video'));
+                         #   идемпотентно при каждом старте
 
 # core/support/store/conversations.py
 async def record_inbound(..., is_backfill: bool = False)
@@ -1224,9 +1241,9 @@ widgetsApi.list(): P; get(id): P; create(Partial<Widget>): P; update(id, Partial
 ## 3.8 `media.ts`
 
 ```ts
-interface MediaItem { path:string; url:string; name:string; size:number; modified:number }
+interface MediaItem { path:string; url:string; name:string; size:number; modified:number; mime_type?:string|null }
 mediaApi.list(): P                                      // GET /api/media
-mediaApi.upload(formData: FormData): P                  // POST /api/media/upload
+mediaApi.upload(formData: FormData): P                  // POST /api/media/upload (multipart/form-data)
 mediaApi.delete(path: string): P                        // POST /api/media/delete {path}
 ```
 
@@ -1525,7 +1542,9 @@ interface SupportConfigStatus { channels:string[]; poll_interval_seconds:number;
   media_max_mb:number; upload_max_bytes?:number }
 interface ListConversationParams { status?:string; channel?:string; priority?:string; assignee_id?:number; customer_id?:number;
   unread_only?:boolean; q?:string; page?:number; per_page?:number }
-interface SupportUploadResult { token:string; media_type:string; mime_type:string; original_name:string; bytes:number; sha256:string }
+interface SupportUploadResult { token:string; media_type:string; mime_type:string; original_name:string; bytes:number; sha256:string;
+  url?:string|null }  // url — только у from-media (публичный URL исходника медиатеки)
+type SupportAttachmentUpload = SupportUploadResult
 
 interface ReplyPayload { text:string; attachment_ids?:string[]; client_msg_id?:string; force?:boolean }
 interface ReplyResult { conversation_id:number; message_id?:number; external_msg_id?:string|null; message_ids?:number[];
@@ -1625,10 +1644,13 @@ interface SupportSlaEvent { id:number; conversation_id:number; kind:SupportSlaKi
 interface SupportSlaBreaches { first_response:number; resolution:number }
 interface SupportSlaOverview { policies:SupportSlaPolicy[]; breaches:SupportSlaBreaches; events:SupportSlaEvent[] }
 
-// Шаблоны ответов (C1)
+// Шаблоны ответов (C1) + медиа шаблона
+type SupportTemplateMediaType = 'photo'|'animation'|'video'
 interface SupportTemplate { id:number; shortcut:string; title:string; body:string; category:string|null; uses:number;
-  created_by:number|null; created_at:string; updated_at:string }
-interface SupportTemplateInput { shortcut:string; title:string; body:string; category?:string|null }
+  created_by:number|null; created_at:string; updated_at:string;
+  media_path:string|null; media_mime:string|null; media_name:string|null; media_type:SupportTemplateMediaType|null;
+  media_size:number|null; media_url:string|null }
+interface SupportTemplateInput { shortcut:string; title:string; body:string; category?:string|null; media_path?:string|null }
 interface SupportTemplateListResult { items:SupportTemplate[]; total:number; page:number; per_page:number }
 interface ListTemplatesParams { q?:string; category?:string; page?:number; per_page?:number }
 
@@ -1669,7 +1691,8 @@ supportApi.setState(id, {status, priority?, seen_at?}): Promise<StateResult>    
 supportApi.setAssignee(id, {assignee_id}): Promise<{conversation_id, assignee_id}>         // POST /api/support/conversations/{id}/assignee
 supportApi.getCustomer(id): Promise<SupportCustomerCard>                                   // GET  /api/support/conversations/{id}/customer
 supportApi.refreshCustomer(id): Promise<SupportCustomerCard>                                // POST /api/support/conversations/{id}/customer/refresh
-supportApi.uploadAttachment(file): Promise<SupportUploadResult>                             // POST /api/support/attachments
+supportApi.uploadAttachment(file): Promise<SupportUploadResult>                             // POST /api/support/attachments (multipart/form-data)
+supportApi.importMediaAttachment(path): Promise<SupportUploadResult>                        // POST /api/support/attachments/from-media
 supportApi.getAttachmentBlob(id, download=false): Promise<Blob>                             // GET /api/support/attachments/{id}
 supportApi.getPollers(): Promise<SupportPollersResult>                                      // GET /api/support/pollers
 supportApi.getConfigStatus(): Promise<SupportConfigStatus>                                  // GET /api/support/config-status
@@ -1724,7 +1747,8 @@ pages/support/Queue.tsx          // очередь: каналы/pollers, спи
 pages/support/Kb.tsx             // `/support/kb`: табы «Статьи»/«Черновики»/«Идеи», поиск (debounce 300 мс), редактор справа
 pages/support/Assistant.tsx      // `/support/ai`: настройки + статистика (7/30 дней) + песочница; query-keys support-assistant-settings/-stats
 pages/support/Sla.tsx            // `/support/sla`: 4 политики (low/normal/high/urgent) с PUT по строке, счётчики просрочек, события с дедлайнами
-pages/support/Templates.tsx      // `/support/templates`: поиск (debounce 300 мс), список, редактор (shortcut /..., title, category, body), use/delete
+pages/support/Templates.tsx      // `/support/templates`: поиск (debounce 300 мс), список, редактор (shortcut /..., title, category, body,
+                                 // медиа шаблона: превью + «Из медиатеки»/«С компьютера»/«Удалить», media_path в payload), use/delete
 pages/support/Analytics.tsx      // `/support/analytics`: 7/30/90 дней; 6 метрик, первый ответ (медиана/P90/count), CSS-бары by_day,
                                  // таблицы by_channel / by_priority / by_operator, блок ИИ; query-key ['support','analytics',days]
 pages/support/Team.tsx           // `/support/team`: карточки операторов (status, present → «в панели»/«не в сети», active_dialogs,
@@ -1733,9 +1757,15 @@ pages/support/Placeholder.tsx    // не смонтирован: `/support/analy
 pages/support/components/AiDraftCard.tsx      // карточка предложки: уровень, used[], «Почему так?», operator_note, Отправить/Править/Отклонить, «Это неверно»
                                              // при suggestion.gate.action === 'shadow' не рендерится
 pages/support/components/MessageThread.tsx    // переписка, цитата reply_excerpt, фидбек по исходящему; присутствие «Смотрит: … / печатает: …»,
-                                             // пинг viewing при открытии и typing при вводе (троттлинг 5 с), `/shortcut`-подсказка (до 5)
+                                             // пинг viewing при открытии и typing при вводе (троттлинг 5 с), `/shortcut`-подсказка (до 5);
+                                             // композер: «Файл» (multipart upload) + «Из медиатеки» (from-media), applyTemplate(t) вставляет
+                                             // body и автоматически добавляет медиа шаблона вложением (dedupe по sourcePath, лимит 10)
 pages/support/components/TemplatePicker.tsx   // попап «Шаблоны» над композером (поиск, debounce 250 мс) + экспорт useSupportTemplates(q, enabled)
-                                             // query-key ['support','templates','picker',q], per_page=50, staleTime 30 с; выбор → onPick(body) + useTemplate(id)
+                                             // query-key ['support','templates','picker',q], per_page=50, staleTime 30 с; выбор → onPick(body) +
+                                             // useTemplate(id); onPickTemplate?(template) — чтобы родитель применил медиа шаблона
+components/MediaPicker.tsx                    // переиспользуемая модалка медиатеки: грид mediaApi.list(), фильтр accept[],
+                                             // загрузка с компьютера (mediaApi.upload), img/video/audio превью, loading/empty/error;
+                                             // props {open,onClose,onSelect,accept?,title?,allowUpload?}, возвращает {path,url,name,size,mime_type}
 pages/support/components/ConversationList.tsx // список диалогов + фильтры
 pages/support/components/CustomerCard.tsx     // карточка клиента Bedolaga (refresh) + внутренние заметки;
                                              // props: card, isLoading, isRefreshing, onRefresh, customerProfileId?, currentUserId?

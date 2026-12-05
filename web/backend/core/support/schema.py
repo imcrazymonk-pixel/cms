@@ -1,4 +1,4 @@
-"""Support schema — apply support migrations 004–008 (idempotent).
+"""Support schema — apply support migrations 004–009 (idempotent).
 
 Same pattern as ensure_changelog_table in api/v1/docs.py: executed from the
 lifespan (best-effort) so the CMS starts even when the DDL fails.
@@ -17,6 +17,31 @@ _MIGRATION_FILENAMES = (
     "006-support-ai-kb.sql",
     "008-support-stage-c.sql",
 )
+# 009 (медиа шаблонов) применяется inline: каталог db/postgres/* закрыт для
+# записи агентам, а DDL идемпотентен и безопасен при каждом старте.
+_TEMPLATE_MEDIA_SQL = """
+ALTER TABLE support_template
+    ADD COLUMN IF NOT EXISTS media_path TEXT,
+    ADD COLUMN IF NOT EXISTS media_mime VARCHAR(128),
+    ADD COLUMN IF NOT EXISTS media_name TEXT,
+    ADD COLUMN IF NOT EXISTS media_type VARCHAR(16),
+    ADD COLUMN IF NOT EXISTS media_size BIGINT;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'support_template_media_type_chk'
+    ) THEN
+        ALTER TABLE support_template
+            ADD CONSTRAINT support_template_media_type_chk
+            CHECK (
+                media_type IS NULL
+                OR media_type IN ('photo', 'animation', 'video')
+            );
+    END IF;
+END $$;
+"""
 # Inline CHECK in 004 allows only client|agent|system. `/start` records the
 # greeting with author='bot', so widen the existing constraint in place
 # (idempotent: skipped once the definition already mentions 'bot').
@@ -167,9 +192,9 @@ def _split_statements(sql: str) -> list[str]:
 async def ensure_support_schema() -> None:
     """Create support tables if missing — idempotent, mirrors ensure_changelog_table.
 
-    Applies 004 (foundation), 005 (reply idempotency), 006 (AI/KB) and
-    008 (этап C: author_id, шаблоны, SLA-события) in order, then the
-    in-place author CHECK widening.
+    Applies 004 (foundation), 005 (reply idempotency), 006 (AI/KB),
+    008 (этап C: author_id, шаблоны, SLA-события) and 009 (медиа шаблонов)
+    in order, then the in-place author CHECK widening.
     """
     from web.backend.core.database import get_session_factory
 
@@ -178,6 +203,7 @@ async def ensure_support_schema() -> None:
     for path in paths:
         sql = await asyncio.to_thread(path.read_text, encoding="utf-8")
         statements.extend(_split_statements(sql))
+    statements.extend(_split_statements(_TEMPLATE_MEDIA_SQL))
     if not statements:
         logger.warning("Support migrations %s have no statements", paths)
         return

@@ -1,13 +1,27 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FileText, Plus, RefreshCw, Search, Trash2, Wand2, X } from 'lucide-react'
+import {
+  FileText,
+  Image as ImageIcon,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  Upload,
+  Video,
+  Wand2,
+  X,
+} from 'lucide-react'
 import { toast } from 'sonner'
+import { mediaApi } from '@/api/media'
 import {
   getSupportErrorCode,
   getSupportErrorMessage,
   supportApi,
   type SupportTemplateInput,
   type SupportTemplateListResult,
+  type SupportTemplateMediaType,
 } from '@/api/support'
 import { toastMutationError } from '@/lib/mutationToast'
 import { cn } from '@/lib/utils'
@@ -19,6 +33,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { EmptyState } from '@/components/EmptyState'
+import { MediaPicker, type MediaPickerItem } from '@/components/MediaPicker'
 import { QueryError } from '@/components/QueryError'
 
 const SEARCH_DEBOUNCE_MS = 300
@@ -27,6 +42,57 @@ const SHORTCUT_HINT =
   'Только строчные латинские буквы, цифры, «_» и «-»; начинается с буквы или цифры; до 32 символов'
 const MAX_BODY = 4000
 const MAX_TITLE = 120
+
+const TEMPLATE_MEDIA_ACCEPT = ['jpg', 'jpeg', 'png', 'gif', 'mp4']
+const TEMPLATE_MEDIA_INPUT_ACCEPT = '.jpg,.jpeg,.png,.gif,.mp4'
+
+function mediaTypeFromName(name: string | null | undefined): SupportTemplateMediaType | null {
+  if (!name) return null
+  const ext = name.split('.').pop()?.toLowerCase() ?? ''
+  if (ext === 'jpg' || ext === 'jpeg' || ext === 'png') return 'photo'
+  if (ext === 'gif') return 'animation'
+  if (ext === 'mp4') return 'video'
+  return null
+}
+
+function mediaTypeLabel(type: SupportTemplateMediaType | null | undefined): string {
+  if (type === 'photo') return 'фото'
+  if (type === 'animation') return 'GIF'
+  if (type === 'video') return 'видео'
+  return 'медиа'
+}
+
+function formatBytes(bytes: number | null | undefined): string {
+  if (!bytes) return '—'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1048576).toFixed(1)} MB`
+}
+
+/** Достаёт одиночный элемент из ответа `POST /api/media/upload`. */
+function extractUploadedMedia(payload: unknown): MediaPickerItem | null {
+  const raw = payload as { data?: unknown } | null
+  const data = raw && typeof raw === 'object' && 'data' in raw ? raw.data : payload
+  const item = Array.isArray(data)
+    ? data[0]
+    : data && typeof data === 'object' && 'item' in data
+      ? (data as { item?: unknown }).item
+      : data
+  if (!item || typeof item !== 'object') return null
+  const candidate = item as { path?: unknown; url?: unknown; name?: unknown; size?: unknown; mime_type?: unknown }
+  if (typeof candidate.path !== 'string' || !candidate.path) return null
+  const name =
+    typeof candidate.name === 'string' && candidate.name
+      ? candidate.name
+      : candidate.path.split('/').pop() || candidate.path
+  return {
+    path: candidate.path,
+    url: typeof candidate.url === 'string' && candidate.url ? candidate.url : candidate.path,
+    name,
+    size: typeof candidate.size === 'number' ? candidate.size : 0,
+    mime_type: typeof candidate.mime_type === 'string' ? candidate.mime_type : null,
+  }
+}
 
 /**
  * Шаблоны ответов оператора (`/support/templates`).
@@ -48,6 +114,17 @@ export default function SupportTemplatesPage() {
   const [body, setBody] = useState('')
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [showErrors, setShowErrors] = useState(false)
+
+  // Медиа шаблона: путь в медиатеке + локальные поля для превью.
+  const [mediaPath, setMediaPath] = useState<string | null>(null)
+  const [mediaUrl, setMediaUrl] = useState<string | null>(null)
+  const [mediaName, setMediaName] = useState<string | null>(null)
+  const [mediaType, setMediaType] = useState<SupportTemplateMediaType | null>(null)
+  const [mediaSize, setMediaSize] = useState<number | null>(null)
+  const [mediaBroken, setMediaBroken] = useState(false)
+  const [mediaPickerOpen, setMediaPickerOpen] = useState(false)
+  const [mediaUploading, setMediaUploading] = useState(false)
+  const mediaFileInputRef = useRef<HTMLInputElement>(null)
 
   // Поиск с debounce 300 мс.
   useEffect(() => {
@@ -92,13 +169,25 @@ export default function SupportTemplatesPage() {
       setTitle('')
       setCategory('')
       setBody('')
+      setMediaPath(null)
+      setMediaUrl(null)
+      setMediaName(null)
+      setMediaType(null)
+      setMediaSize(null)
+      setMediaBroken(false)
       return
     }
     setShortcut(selected.shortcut)
     setTitle(selected.title)
     setCategory(selected.category ?? '')
     setBody(selected.body)
-  }, [creating, selected?.id, selected?.updated_at])
+    setMediaPath(selected.media_path ?? null)
+    setMediaUrl(selected.media_url ?? null)
+    setMediaName(selected.media_name ?? null)
+    setMediaType(selected.media_type ?? null)
+    setMediaSize(selected.media_size ?? null)
+    setMediaBroken(false)
+  }, [creating, selected?.id, selected?.updated_at, selected?.media_path])
 
   const invalidateTemplates = () => {
     void queryClient.invalidateQueries({ queryKey: ['support', 'templates'] })
@@ -219,6 +308,49 @@ export default function SupportTemplatesPage() {
     !titleTooLong
   const saving = createMutation.isPending || updateMutation.isPending
 
+  const applyMediaItem = (item: MediaPickerItem) => {
+    setMediaPath(item.path)
+    setMediaUrl(item.url || null)
+    setMediaName(item.name)
+    setMediaType(mediaTypeFromName(item.name))
+    setMediaSize(item.size ?? null)
+    setMediaBroken(false)
+  }
+
+  const clearMedia = () => {
+    setMediaPath(null)
+    setMediaUrl(null)
+    setMediaName(null)
+    setMediaType(null)
+    setMediaSize(null)
+    setMediaBroken(false)
+  }
+
+  const handleMediaPicked = (item: MediaPickerItem) => {
+    applyMediaItem(item)
+    setMediaPickerOpen(false)
+  }
+
+  const handleMediaUpload = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    setMediaUploading(true)
+    try {
+      const form = new FormData()
+      form.append('file', file)
+      const res = await mediaApi.upload(form)
+      const item = extractUploadedMedia(res)
+      if (!item) throw new Error('Бэкенд не вернул загруженный файл')
+      applyMediaItem({ ...item, size: item.size || file.size })
+      toast.success('Файл загружен в медиатеку')
+    } catch (err) {
+      toastMutationError(err, 'Не удалось загрузить файл')
+    } finally {
+      setMediaUploading(false)
+      if (mediaFileInputRef.current) mediaFileInputRef.current.value = ''
+    }
+  }
+
   const handleStartCreate = () => {
     setCreating(true)
     setSelectedId(null)
@@ -227,6 +359,7 @@ export default function SupportTemplatesPage() {
     setCategory('')
     setBody('')
     setShowErrors(false)
+    clearMedia()
   }
 
   const handleSelect = (id: number) => {
@@ -244,6 +377,7 @@ export default function SupportTemplatesPage() {
       title: title.trim(),
       body,
       category: category.trim() || null,
+      media_path: mediaPath,
     }
     if (selectedId == null) {
       createMutation.mutate(payload)
@@ -368,6 +502,17 @@ export default function SupportTemplatesPage() {
                   {item.category && (
                     <p className="truncate text-xs text-dark-300">{item.category}</p>
                   )}
+                  {item.media_path && (
+                    <span className="mt-1 inline-flex items-center gap-1 text-[10px] text-dark-300">
+                      {item.media_type === 'video' ? (
+                        <Video className="h-3 w-3 text-primary-300" />
+                      ) : (
+                        <ImageIcon className="h-3 w-3 text-primary-300" />
+                      )}
+                      {mediaTypeLabel(item.media_type)}
+                      {item.media_name ? ` · ${item.media_name}` : ''}
+                    </span>
+                  )}
                 </button>
               ))
             )}
@@ -488,6 +633,106 @@ export default function SupportTemplatesPage() {
                     </div>
                   </div>
 
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label>Медиа шаблона</Label>
+                      <span className="text-xs text-dark-300">
+                        {mediaPath ? mediaTypeLabel(mediaType) : 'необязательно'}
+                      </span>
+                    </div>
+                    <div className="rounded-lg border border-[var(--glass-border)] bg-[var(--glass-bg)] p-3">
+                      {mediaPath ? (
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+                          <div className="flex h-24 w-40 shrink-0 items-center justify-center overflow-hidden rounded-md border border-[var(--glass-border)] bg-black/20">
+                            {mediaBroken || !mediaUrl ? (
+                              <span className="px-2 text-center text-[11px] text-dark-300">
+                                Медиа недоступно
+                              </span>
+                            ) : mediaType === 'video' ? (
+                              <video
+                                src={mediaUrl}
+                                controls
+                                muted
+                                preload="metadata"
+                                className="h-full w-full object-cover"
+                                onError={() => setMediaBroken(true)}
+                              />
+                            ) : (
+                              <img
+                                src={mediaUrl}
+                                alt={mediaName ?? 'Медиа шаблона'}
+                                className="h-full w-full object-cover"
+                                onError={() => setMediaBroken(true)}
+                              />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm text-dark-100">
+                              {mediaName ?? 'Медиафайл'}
+                            </p>
+                            <p className="text-xs text-dark-300">
+                              {mediaTypeLabel(mediaType)}
+                              {mediaSize ? ` · ${formatBytes(mediaSize)}` : ''}
+                            </p>
+                            {mediaBroken && (
+                              <p className="mt-1 text-[11px] text-amber-400">
+                                Файл удалён из медиатеки — замените или удалите медиа.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-dark-300">
+                          Медиа не выбрано. Шаблон отправится только текстом.
+                        </p>
+                      )}
+
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setMediaPickerOpen(true)}
+                        >
+                          <ImageIcon className="mr-1.5 h-4 w-4" />
+                          Из медиатеки
+                        </Button>
+                        <input
+                          ref={mediaFileInputRef}
+                          type="file"
+                          className="hidden"
+                          accept={TEMPLATE_MEDIA_INPUT_ACCEPT}
+                          onChange={handleMediaUpload}
+                        />
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => mediaFileInputRef.current?.click()}
+                          disabled={mediaUploading}
+                        >
+                          {mediaUploading ? (
+                            <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                          ) : (
+                            <Upload className="mr-1.5 h-4 w-4" />
+                          )}
+                          {mediaUploading ? 'Загрузка…' : 'С компьютера'}
+                        </Button>
+                        {mediaPath && (
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            size="sm"
+                            onClick={clearMedia}
+                          >
+                            <Trash2 className="mr-1.5 h-4 w-4" />
+                            Удалить
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
                   {showErrors && title.trim().length === 0 && (
                     <p className="text-xs text-red-400">Название не может быть пустым</p>
                   )}
@@ -529,6 +774,14 @@ export default function SupportTemplatesPage() {
           )}
         </div>
       </div>
+
+      <MediaPicker
+        open={mediaPickerOpen}
+        onClose={() => setMediaPickerOpen(false)}
+        onSelect={handleMediaPicked}
+        accept={TEMPLATE_MEDIA_ACCEPT}
+        title="Медиа шаблона"
+      />
 
       <ConfirmDialog
         open={deleteOpen}

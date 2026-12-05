@@ -17,11 +17,13 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 from web.backend.api.deps import AdminUser, get_current_admin
 from web.backend.core.errors import E
 from web.backend.core.support import SupportService
 from web.backend.core.support.deps import get_support_service
+from web.backend.core.support.media_files import MediaRefError, resolve_media_ref
 from web.backend.core.support.tg.types import guess_kind
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,19 @@ DEFAULT_MAX_UPLOAD_SIZE = 8 * 1024 * 1024
 UPLOAD_TOKEN_TTL_HOURS = int(os.getenv("SUPPORT_UPLOAD_TOKEN_TTL_HOURS", "24") or 24)
 _BLOCKED_MIMES = frozenset({"image/svg+xml", "text/html", "application/xhtml+xml"})
 _BLOCKED_EXTS = frozenset({".svg", ".html", ".htm"})
+_COPY_CHUNK_SIZE = 1024 * 1024
+_MEDIA_IMPORT_ERRORS = {
+    "invalid_path": (400, "INVALID_MEDIA_PATH", "Недопустимый путь к медиа"),
+    "unsupported": (400, "UNSUPPORTED_MEDIA", "Тип медиа не поддерживается"),
+    "not_found": (404, "MEDIA_NOT_FOUND", "Файл медиатеки не найден"),
+    "too_large": (413, "MEDIA_TOO_LARGE", "Файл медиатеки слишком большой"),
+}
+
+
+class MediaImportIn(BaseModel):
+    """Импорт файла медиатеки в support-вложение."""
+
+    path: str = Field(..., min_length=1, max_length=1024)
 
 
 def _upload_dir(service: SupportService) -> Path:
@@ -102,8 +117,39 @@ def resolve_upload_token(service: SupportService, token: str) -> dict[str, Any] 
 
 
 
-def _write_meta(path: Path, meta: dict[str, Any]) -> None:
+def _new_token() -> str:
+    """Токен support-вложения: ``up_<token>`` — контролируемое имя файла."""
+    return secrets.token_hex(16)
+
+
+def _write_upload_meta(path: Path, meta: dict[str, Any]) -> None:
+    """Sidecar ``up_<token>.json`` (формат общий с обычной загрузкой)."""
     path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+
+
+def _copy_with_hash(src: Path, dest: Path) -> tuple[int, str]:
+    """Потоково скопировать файл, вернув ``(bytes, sha256)``."""
+    digest = hashlib.sha256()
+    total = 0
+    with src.open("rb") as reader, dest.open("wb") as writer:
+        while True:
+            chunk = reader.read(_COPY_CHUNK_SIZE)
+            if not chunk:
+                break
+            digest.update(chunk)
+            writer.write(chunk)
+            total += len(chunk)
+    return total, digest.hexdigest()
+
+
+def _media_import_error(exc: MediaRefError) -> HTTPException:
+    status_code, code, message = _MEDIA_IMPORT_ERRORS.get(
+        exc.code, _MEDIA_IMPORT_ERRORS["invalid_path"]
+    )
+    return HTTPException(
+        status_code=status_code,
+        detail={"success": False, "error": message, "code": code},
+    )
 
 
 # ── POST /attachments ─────────────────────────────────────────────────────────
@@ -141,7 +187,7 @@ async def upload_attachment(
             detail={"success": False, "error": "Файл слишком большой", "code": "FILE_TOO_LARGE"},
         )
 
-    token = secrets.token_hex(16)
+    token = _new_token()
     upload_dir = _upload_dir(service)
     await asyncio.to_thread(upload_dir.mkdir, parents=True, exist_ok=True)
 
@@ -156,7 +202,7 @@ async def upload_attachment(
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await asyncio.to_thread((upload_dir / f"up_{token}{ext}").write_bytes, data)
-    await asyncio.to_thread(_write_meta, upload_dir / f"up_{token}.json", meta)
+    await asyncio.to_thread(_write_upload_meta, upload_dir / f"up_{token}.json", meta)
 
     return {
         "success": True,
@@ -167,6 +213,81 @@ async def upload_attachment(
             "original_name": filename,
             "bytes": len(data),
             "sha256": meta["sha256"],
+        },
+    }
+
+
+# ── POST /attachments/from-media ──────────────────────────────────────────────
+
+@router.post("/attachments/from-media")
+async def import_attachment_from_media(
+    payload: MediaImportIn,
+    admin: AdminUser = Depends(get_current_admin),
+    service: SupportService = Depends(get_support_service),
+):
+    """Импортировать файл медиатеки в support-вложение (свежий ``up_`` токен).
+
+    ``path`` — относительный путь внутри ``settings.upload_dir`` (как в
+    ``GET /api/media``). Файл копируется потоково, чтобы не держать видео
+    целиком в памяти; ``sha256`` считается по ходу копирования.
+    """
+    from web.backend.core.config import get_cms_settings
+
+    max_size = service.upload_max_size or DEFAULT_MAX_UPLOAD_SIZE
+    try:
+        ref = resolve_media_ref(
+            get_cms_settings().upload_dir,
+            payload.path,
+            max_bytes=max_size,
+        )
+    except MediaRefError as exc:
+        raise _media_import_error(exc) from exc
+
+    token = _new_token()
+    upload_dir = _upload_dir(service)
+    await asyncio.to_thread(upload_dir.mkdir, parents=True, exist_ok=True)
+
+    ext = f".{ref.ext}"
+    dest = upload_dir / f"up_{token}{ext}"
+    try:
+        copied_bytes, sha256 = await asyncio.to_thread(_copy_with_hash, ref.path, dest)
+    except OSError as exc:
+        try:
+            dest.unlink(missing_ok=True)
+        except OSError:  # noqa: BLE001 — уборка не должна маскировать ошибку
+            pass
+        logger.exception("support media import copy failed: %s", ref.rel_path)
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "success": False,
+                "error": "Не удалось скопировать файл медиатеки",
+                "code": E.INTERNAL_ERROR.value,
+            },
+        ) from exc
+
+    meta: dict[str, Any] = {
+        "token": token,
+        "ext": ext,
+        "original_name": ref.name,
+        "mime_type": ref.mime_type,
+        "sha256": sha256,
+        "bytes": copied_bytes,
+        "media_type": ref.media_type,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await asyncio.to_thread(_write_upload_meta, upload_dir / f"up_{token}.json", meta)
+
+    return {
+        "success": True,
+        "data": {
+            "token": token,
+            "media_type": ref.media_type,
+            "mime_type": ref.mime_type,
+            "original_name": ref.name,
+            "bytes": copied_bytes,
+            "sha256": sha256,
+            "url": f"/public/uploads/{ref.rel_path}",
         },
     }
 

@@ -6,7 +6,10 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table'
 import { QueryError } from '@/components/QueryError'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { Image, Trash2, RefreshCw, Upload, ExternalLink } from 'lucide-react'
+import { Image, Trash2, RefreshCw, Upload, ExternalLink, Play, Music, FileText } from 'lucide-react'
+import { toastMutationError } from '@/lib/mutationToast'
+
+const MEDIA_ACCEPT = '.jpg,.jpeg,.png,.gif,.webp,.svg,.mp4,.mp3,.ogg'
 
 function formatSize(bytes: number): string {
   if (!bytes) return '—'
@@ -18,6 +21,70 @@ function formatSize(bytes: number): string {
 function formatDate(ts: number): string {
   if (!ts) return '—'
   return new Date(ts * 1000).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+}
+
+function extOf(name: string): string {
+  const dot = name.lastIndexOf('.')
+  return dot >= 0 ? name.slice(dot + 1).toLowerCase() : ''
+}
+
+const IMAGE_EXT = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg'])
+const VIDEO_EXT = new Set(['mp4', 'webm', 'mov'])
+const AUDIO_EXT = new Set(['mp3', 'ogg', 'wav'])
+
+function MediaPreview({ file }: { file: MediaItem }) {
+  const open = () => window.open(file.url, '_blank')
+  const ext = extOf(file.name)
+
+  if (IMAGE_EXT.has(ext) || (file.mime_type || '').startsWith('image/')) {
+    return (
+      <img
+        src={file.url}
+        alt={file.name}
+        className="w-12 h-12 object-cover rounded-md border border-[var(--glass-border)] cursor-pointer"
+        onClick={open}
+      />
+    )
+  }
+
+  if (VIDEO_EXT.has(ext) || (file.mime_type || '').startsWith('video/')) {
+    return (
+      <div
+        className="relative w-12 h-12 overflow-hidden rounded-md border border-[var(--glass-border)] cursor-pointer"
+        onClick={open}
+        title={file.name}
+      >
+        <video src={file.url} muted preload="metadata" className="w-full h-full object-cover" />
+        <span className="absolute inset-0 flex items-center justify-center bg-black/25">
+          <Play className="w-4 h-4 text-white drop-shadow" />
+        </span>
+      </div>
+    )
+  }
+
+  if (AUDIO_EXT.has(ext) || (file.mime_type || '').startsWith('audio/')) {
+    return (
+      <button
+        type="button"
+        onClick={open}
+        className="flex w-12 h-12 items-center justify-center rounded-md border border-[var(--glass-border)] bg-[var(--glass-bg-hover)]"
+        title={file.name}
+      >
+        <Music className="w-5 h-5 text-primary-300" />
+      </button>
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={open}
+      className="flex w-12 h-12 items-center justify-center rounded-md border border-[var(--glass-border)] bg-[var(--glass-bg-hover)]"
+      title={file.name}
+    >
+      <FileText className="w-5 h-5 text-dark-300" />
+    </button>
+  )
 }
 
 export default function MediaList() {
@@ -49,7 +116,9 @@ export default function MediaList() {
       fd.append('file', file)
       await mediaApi.upload(fd)
       load()
-    } catch { /* ignore */ }
+    } catch (err) {
+      toastMutationError(err, 'Не удалось загрузить файл')
+    }
     finally {
       setUploading(false)
       if (fileInputRef.current) fileInputRef.current.value = ''
@@ -62,7 +131,9 @@ export default function MediaList() {
       await mediaApi.delete(deletePath)
       setDeletePath(null)
       load()
-    } catch { /* ignore */ }
+    } catch (err) {
+      toastMutationError(err, 'Не удалось удалить файл')
+    }
   }
 
   return (
@@ -78,7 +149,7 @@ export default function MediaList() {
           <Button variant="default" size="sm" onClick={() => fileInputRef.current?.click()} disabled={uploading}>
             <Upload className="w-4 h-4" /> {uploading ? 'Загрузка…' : 'Загрузить'}
           </Button>
-          <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={onPickFile} />
+          <input ref={fileInputRef} type="file" accept={MEDIA_ACCEPT} className="hidden" onChange={onPickFile} />
         </div>
       </div>
 
@@ -112,12 +183,7 @@ export default function MediaList() {
                 {data.map((file) => (
                   <TableRow key={file.path}>
                     <TableCell>
-                      <img
-                        src={file.url}
-                        alt={file.name}
-                        className="w-12 h-12 object-cover rounded-md border border-[var(--glass-border)] cursor-pointer"
-                        onClick={() => window.open(file.url, '_blank')}
-                      />
+                      <MediaPreview file={file} />
                     </TableCell>
                     <TableCell className="text-sm text-dark-100">{file.name}</TableCell>
                     <TableCell className="text-sm text-dark-300 tabular-nums">{formatSize(file.size)}</TableCell>

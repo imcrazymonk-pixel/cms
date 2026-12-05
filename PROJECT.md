@@ -262,6 +262,16 @@ Bedolaga-аналитика считает **гросс** (`transactions.amount_
 `python -m web.backend.scripts.backfill_payment_links`. Если БД бота недоступна — платежи пишутся
 с `customer_id = null`, реестр не ломается.
 
+### Медиа и вложения (2026-12-05)
+
+- Медиатека `/admin/media` — файловая система без таблицы БД; allowlist
+  `jpg/jpeg/png/gif/webp/svg/mp4/mp3/ogg`, лимит `MEDIA_MAX_MB` (env, default 50),
+  потоковая запись.
+- Шаблоны ответов саппорта хранят `media_path` файла медиатеки; при отправке
+  медиа импортируется в support-вложение через `POST /api/support/attachments/from-media`.
+- Лимит вложений саппорта — `SUPPORT_MEDIA_MAX_MB` (1..50, default 8);
+  для видео в шаблонах на проде его нужно поднять до ~50 MB.
+
 ### Правила работы
 
 - На живом сервере — только чтение (без явного одобрения владельца)

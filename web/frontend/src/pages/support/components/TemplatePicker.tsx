@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { FileText, Loader2, Search } from 'lucide-react'
+import { FileText, Image as ImageIcon, Loader2, Search, Video } from 'lucide-react'
 import { supportApi, type SupportTemplate } from '@/api/support'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -30,13 +30,22 @@ function preview(body: string): string {
   return flat.length > PREVIEW_CHARS ? `${flat.slice(0, PREVIEW_CHARS)}…` : flat
 }
 
+function mediaLabel(type: SupportTemplate['media_type']): string {
+  if (type === 'photo') return 'фото'
+  if (type === 'animation') return 'GIF'
+  if (type === 'video') return 'видео'
+  return 'медиа'
+}
+
 export interface TemplatePickerProps {
-  /** Вставляет тело выбранного шаблона в композер. */
+  /** Вставляет тело выбранного шаблона в композер. Оставлено для совместимости. */
   onPick: (body: string) => void
+  /** Полный шаблон (включая медиа); при наличии приоритетнее `onPick`. */
+  onPickTemplate?: (template: SupportTemplate) => void
 }
 
 /** Кнопка «Шаблоны» над композером: поиск и выбор шаблона ответа. */
-export function TemplatePicker({ onPick }: TemplatePickerProps) {
+export function TemplatePicker({ onPick, onPickTemplate }: TemplatePickerProps) {
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [debounced, setDebounced] = useState('')
@@ -50,7 +59,8 @@ export function TemplatePicker({ onPick }: TemplatePickerProps) {
   const items = templatesQuery.data?.items ?? []
 
   const handlePick = (template: SupportTemplate) => {
-    onPick(template.body)
+    if (onPickTemplate) onPickTemplate(template)
+    else onPick(template.body)
     // Статистика использований некритична — ошибку не показываем.
     supportApi.useTemplate(template.id).catch(() => {})
     setOpen(false)
@@ -108,6 +118,16 @@ export function TemplatePicker({ onPick }: TemplatePickerProps) {
                     <div className="flex items-baseline gap-2">
                       <span className="shrink-0 font-mono text-[11px] text-primary-300">/{template.shortcut}</span>
                       <span className="truncate text-xs font-medium text-dark-50">{template.title}</span>
+                      {template.media_path && (
+                        <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-[10px] text-dark-300">
+                          {template.media_type === 'video' ? (
+                            <Video className="h-3 w-3 text-primary-300" />
+                          ) : (
+                            <ImageIcon className="h-3 w-3 text-primary-300" />
+                          )}
+                          {mediaLabel(template.media_type)}
+                        </span>
+                      )}
                     </div>
                     <p className="mt-0.5 line-clamp-2 text-[11px] text-dark-300">{preview(template.body)}</p>
                   </button>

@@ -264,7 +264,12 @@ export interface SupportUploadResult {
   original_name: string
   bytes: number
   sha256: string
+  /** Публичный URL исходного файла медиатеки (для импорта `from-media`). */
+  url?: string | null
 }
+
+/** Обратная совместимость с названием из плана: то же вложение support-upload. */
+export type SupportAttachmentUpload = SupportUploadResult
 
 // ── База знаний (B3a) ──────────────────────────────────────────────────────
 
@@ -653,6 +658,8 @@ export interface SupportSlaOverview {
 
 // ── Шаблоны ответов (Этап C, C1) ───────────────────────────────────────────
 
+export type SupportTemplateMediaType = 'photo' | 'animation' | 'video'
+
 /** Шаблон ответа оператора (`GET /support/templates`). */
 export interface SupportTemplate {
   id: number
@@ -664,6 +671,14 @@ export interface SupportTemplate {
   created_by: number | null
   created_at: string
   updated_at: string
+  /** Путь файла в медиатеке (`media_path`), null — медиа нет. */
+  media_path: string | null
+  media_mime: string | null
+  media_name: string | null
+  media_type: SupportTemplateMediaType | null
+  media_size: number | null
+  /** Публичный URL медиа для превью. */
+  media_url: string | null
 }
 
 export interface SupportTemplateInput {
@@ -671,6 +686,8 @@ export interface SupportTemplateInput {
   title: string
   body: string
   category?: string | null
+  /** Путь файла в медиатеке; null очищает медиа шаблона. */
+  media_path?: string | null
 }
 
 export interface SupportTemplateListResult {
@@ -894,8 +911,18 @@ export const supportApi = {
   uploadAttachment: (file: File) => {
     const form = new FormData()
     form.append('file', file)
-    return api.post('/support/attachments', form).then((r) => unwrap<SupportUploadResult>(r.data))
+    return api
+      .post('/support/attachments', form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      })
+      .then((r) => unwrap<SupportAttachmentUpload>(r.data))
   },
+
+  /** Импортировать существующий файл медиатеки в support-вложение. */
+  importMediaAttachment: (path: string) =>
+    api
+      .post('/support/attachments/from-media', { path })
+      .then((r) => unwrap<SupportAttachmentUpload>(r.data)),
 
   /** Скачать содержимое вложения (blob через axios — Authorization из клиента). */
   getAttachmentBlob: (id: number, download = false) =>

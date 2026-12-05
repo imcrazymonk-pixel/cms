@@ -13,10 +13,22 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 _COLUMNS = (
-    "id, shortcut, title, body, category, uses, created_by, created_at, updated_at"
+    "id, shortcut, title, body, category, uses, created_by, created_at, updated_at, "
+    "media_path, media_mime, media_name, media_type, media_size"
 )
 _MAX_LIMIT = 100
-_EDITABLE_FIELDS = ("shortcut", "title", "body", "category")
+_EDITABLE_FIELDS = (
+    "shortcut",
+    "title",
+    "body",
+    "category",
+    "media_path",
+    "media_mime",
+    "media_name",
+    "media_type",
+    "media_size",
+)
+_MEDIA_TEXT_FIELDS = frozenset({"media_path", "media_mime", "media_name", "media_type"})
 
 
 class TemplateError(Exception):
@@ -51,6 +63,23 @@ def _clean_category(value: Any) -> str | None:
         return None
     text_value = str(value).strip()
     return text_value or None
+
+
+def _clean_optional_text(value: Any) -> str | None:
+    """Пустая строка/None → ``None``; иначе строковое значение без пробелов."""
+    if value is None:
+        return None
+    text_value = str(value).strip()
+    return text_value or None
+
+
+def _clean_optional_size(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 async def list_templates(
@@ -111,6 +140,11 @@ async def create_template(
     body: str,
     category: str | None = None,
     created_by: int | None = None,
+    media_path: str | None = None,
+    media_mime: str | None = None,
+    media_name: str | None = None,
+    media_type: str | None = None,
+    media_size: int | None = None,
 ) -> dict[str, Any]:
     """Создать шаблон; дубль ``shortcut`` → :class:`TemplateExists`."""
     clean_shortcut = _clean_required(shortcut, "shortcut", max_len=32)
@@ -122,9 +156,11 @@ async def create_template(
                 sql_text(
                     f"""
                     INSERT INTO support_template
-                        (shortcut, title, body, category, created_by, updated_at)
+                        (shortcut, title, body, category, created_by, updated_at,
+                         media_path, media_mime, media_name, media_type, media_size)
                     VALUES
-                        (:shortcut, :title, :body, :category, :created_by, now())
+                        (:shortcut, :title, :body, :category, :created_by, now(),
+                         :media_path, :media_mime, :media_name, :media_type, :media_size)
                     RETURNING {_COLUMNS}
                     """
                 ),
@@ -134,6 +170,11 @@ async def create_template(
                     "body": clean_body,
                     "category": _clean_category(category),
                     "created_by": int(created_by) if created_by is not None else None,
+                    "media_path": _clean_optional_text(media_path),
+                    "media_mime": _clean_optional_text(media_mime),
+                    "media_name": _clean_optional_text(media_name),
+                    "media_type": _clean_optional_text(media_type),
+                    "media_size": _clean_optional_size(media_size),
                 },
             )
         ).fetchone()
@@ -158,8 +199,12 @@ async def update_template(
             value = _clean_required(value, "title", max_len=120)
         elif key == "body":
             value = _clean_required(value, "body", max_len=4000)
-        else:
+        elif key == "category":
             value = _clean_category(value)
+        elif key == "media_size":
+            value = _clean_optional_size(value)
+        elif key in _MEDIA_TEXT_FIELDS:
+            value = _clean_optional_text(value)
         params[key] = value
         assignments.append(f"{key} = :{key}")
 

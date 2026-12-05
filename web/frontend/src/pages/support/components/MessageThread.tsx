@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { History, Send, CheckCheck, UserCheck, UserMinus, MessagesSquare, Paperclip, FileText, X, Loader2, Download } from 'lucide-react'
+import { History, Send, CheckCheck, UserCheck, UserMinus, MessagesSquare, Paperclip, FileText, X, Loader2, Download, Images } from 'lucide-react'
 import type {
   ConversationPriority,
   ConversationStatus,
@@ -12,6 +12,7 @@ import type {
 import { supportApi } from '@/api/support'
 import { AiDraftCard, type SuggestionDecision } from './AiDraftCard'
 import { TemplatePicker, useSupportTemplates } from './TemplatePicker'
+import { MediaPicker, type MediaPickerItem } from '@/components/MediaPicker'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -39,6 +40,12 @@ const MAX_ATTACHMENTS = 10
 /** Не чаще одного heartbeat `typing` в 5 с на диалог (совпадает с бэкендом). */
 const TYPING_THROTTLE_MS = 5000
 const SLASH_RE = /^\/[a-z0-9_-]*$/
+/** Типы медиатеки для чата: без SVG (Telegram его не принимает). */
+const CHAT_MEDIA_ACCEPT = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'mp4', 'mp3', 'ogg']
+
+function isImageName(name: string): boolean {
+  return /\.(jpe?g|png|webp|gif|svg)$/i.test(name)
+}
 
 function initials(conversation: SupportConversation): string {
   return (conversation.subject || conversation.external_id).charAt(0).toUpperCase()
@@ -180,6 +187,10 @@ function MessageBubble({ message }: { message: SupportMessage }) {
 interface UploadedToken {
   token: string
   name: string
+  /** Публичный URL исходного файла медиатеки (для превью чипа). */
+  previewUrl?: string
+  /** Путь в медиатеке — для дедупликации при повторном применении шаблона. */
+  sourcePath?: string
 }
 
 interface MessageThreadProps {
@@ -239,6 +250,8 @@ export function MessageThread({
   const [text, setText] = useState('')
   const [tokens, setTokens] = useState<UploadedToken[]>([])
   const [uploading, setUploading] = useState(false)
+  const [mediaOpen, setMediaOpen] = useState(false)
+  const [mediaImporting, setMediaImporting] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -340,10 +353,58 @@ export function MessageThread({
     })
   }
 
-  /** Слэш-подсказка заменяет весь текст телом выбранного шаблона. */
-  const applySlashTemplate = (template: SupportTemplate) => {
+  const addToken = (token: UploadedToken) => {
+    setTokens((prev) => [...prev, token])
+  }
+
+  /** Импорт файла медиатеки в support-вложение (общий для шаблонов и пикера). */
+  const attachFromMedia = async (item: MediaPickerItem, errorMessage = 'Не удалось добавить медиа') => {
+    if (tokens.length >= MAX_ATTACHMENTS) {
+      toast.error(`Максимум ${MAX_ATTACHMENTS} вложений`)
+      return
+    }
+    if (tokens.some((token) => token.sourcePath === item.path)) {
+      // Уже прикреплён этот файл медиатеки — второй раз не дублируем.
+      return
+    }
+    if (item.size > mediaMaxMb * 1024 * 1024) {
+      toast.error(`Файл «${item.name}» больше ${mediaMaxMb} МБ — уменьшите размер`)
+      return
+    }
+    setMediaImporting(true)
+    try {
+      const uploaded = await supportApi.importMediaAttachment(item.path)
+      addToken({
+        token: uploaded.token,
+        name: uploaded.original_name || item.name,
+        previewUrl: item.url || undefined,
+        sourcePath: item.path,
+      })
+    } catch (e) {
+      toastMutationError(e, errorMessage)
+    } finally {
+      setMediaImporting(false)
+    }
+  }
+
+  /**
+   * Единое применение шаблона: текст вставляется всегда, медиа импортируется
+   * отдельным запросом. Ошибка медиа не блокирует отправку текста.
+   */
+  const applyTemplate = async (template: SupportTemplate) => {
     setText(template.body)
     textareaRef.current?.focus()
+    if (!template.media_path) return
+    await attachFromMedia(
+      {
+        path: template.media_path,
+        url: template.media_url ?? '',
+        name: template.media_name ?? 'media',
+        size: template.media_size ?? 0,
+        mime_type: template.media_mime ?? undefined,
+      },
+      'Медиа шаблона недоступно',
+    )
   }
 
   /** Heartbeat «печатает» — не чаще 1 раза в 5 с. */
@@ -379,10 +440,9 @@ export function MessageThread({
     setUploading(true)
     try {
       const results = await Promise.all(accepted.map((file) => supportApi.uploadAttachment(file)))
-      setTokens((prev) => [
-        ...prev,
-        ...results.map((r, index) => ({ token: r.token, name: r.original_name || accepted[index].name })),
-      ])
+      results.forEach((result, index) => {
+        addToken({ token: result.token, name: result.original_name || accepted[index].name })
+      })
     } catch (e) {
       toastMutationError(e, 'Не удалось загрузить файл')
     } finally {
@@ -531,7 +591,15 @@ export function MessageThread({
                 key={t.token}
                 className="inline-flex items-center gap-1 rounded-lg border border-[var(--glass-border)] bg-[var(--glass-bg-hover)] px-2 py-1 text-xs"
               >
-                <Paperclip className="h-3 w-3 text-primary-300" />
+                {t.previewUrl && isImageName(t.name) ? (
+                  <img
+                    src={t.previewUrl}
+                    alt={t.name}
+                    className="h-4 w-4 rounded object-cover"
+                  />
+                ) : (
+                  <Paperclip className="h-3 w-3 text-primary-300" />
+                )}
                 <span className="max-w-[140px] truncate">{t.name}</span>
                 <button
                   onClick={() => removeToken(index)}
@@ -571,7 +639,7 @@ export function MessageThread({
                 key={template.id}
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => applySlashTemplate(template)}
+                onClick={() => void applyTemplate(template)}
                 className="flex w-full items-baseline gap-2 px-2.5 py-1.5 text-left hover:bg-[var(--glass-bg-hover)]"
               >
                 <span className="shrink-0 font-mono text-[11px] text-primary-300">/{template.shortcut}</span>
@@ -599,8 +667,25 @@ export function MessageThread({
               {uploading ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Paperclip className="mr-1.5 h-4 w-4" />}
               {uploading ? 'Загрузка…' : 'Файл'}
             </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setMediaOpen(true)}
+              disabled={uploading || mediaImporting || tokens.length >= MAX_ATTACHMENTS}
+              title="Выбрать файл из медиатеки"
+            >
+              {mediaImporting ? (
+                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+              ) : (
+                <Images className="mr-1.5 h-4 w-4" />
+              )}
+              Из медиатеки
+            </Button>
             <span className="text-[11px] text-dark-400">до {mediaMaxMb} МБ</span>
-            <TemplatePicker onPick={insertTemplate} />
+            <TemplatePicker
+              onPick={insertTemplate}
+              onPickTemplate={(template) => void applyTemplate(template)}
+            />
             <span className="text-[11px] text-dark-400">Enter — отправить · Shift+Enter — новая строка</span>
           </div>
           <Button size="sm" onClick={handleSubmit} disabled={sending || uploading || (!text.trim() && !tokens.length)}>
@@ -608,6 +693,14 @@ export function MessageThread({
           </Button>
         </div>
       </div>
+
+      <MediaPicker
+        open={mediaOpen}
+        onClose={() => setMediaOpen(false)}
+        onSelect={(item) => void attachFromMedia(item)}
+        accept={CHAT_MEDIA_ACCEPT}
+        title="Файл из медиатеки"
+      />
     </div>
   )
 }

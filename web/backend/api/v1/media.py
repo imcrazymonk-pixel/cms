@@ -15,10 +15,54 @@ from web.backend.api.deps import AdminUser, get_current_admin
 from web.backend.core.config import get_cms_settings
 from web.backend.core.errors import E, api_error
 from web.backend.core.request_utils import json_body
+from web.backend.core.support.media_files import guess_mime
 
 router = APIRouter()
 
-ALLOWED_EXTS = {"jpg", "jpeg", "png", "gif", "webp", "svg"}
+ALLOWED_EXTS = {
+    "jpg", "jpeg", "png", "gif", "webp", "svg",
+    "mp4", "mp3", "ogg",
+}
+DEFAULT_MEDIA_MAX_MB = 50
+_CHUNK_SIZE = 1024 * 1024
+
+
+def _media_max_bytes() -> int:
+    """Лимит файла медиатеки: env ``MEDIA_MAX_MB`` (default 50 MB)."""
+    raw = os.getenv("MEDIA_MAX_MB", str(DEFAULT_MEDIA_MAX_MB))
+    try:
+        megabytes = int(str(raw).strip())
+    except (TypeError, ValueError):
+        megabytes = DEFAULT_MEDIA_MAX_MB
+    if megabytes <= 0:
+        megabytes = DEFAULT_MEDIA_MAX_MB
+    return megabytes * 1024 * 1024
+
+
+class _MediaTooLarge(Exception):
+    """Файл превысил ``MEDIA_MAX_MB`` — частичный файл уже удалён."""
+
+
+async def _stream_to_file(src: UploadFile, dest: Path, max_bytes: int) -> int:
+    """Потоково записать upload чанками; при превышении удалить частичный файл."""
+    total = 0
+    try:
+        with dest.open("wb") as writer:
+            while True:
+                chunk = await src.read(_CHUNK_SIZE)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise _MediaTooLarge()
+                writer.write(chunk)
+    except BaseException:
+        try:
+            dest.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return total
 
 
 def safe_public_path(path: str) -> Optional[Path]:
@@ -59,6 +103,7 @@ async def list_media(admin: AdminUser = Depends(get_current_admin)):
                     "name": name,
                     "size": st.st_size,
                     "modified": int(st.st_mtime),
+                    "mime_type": guess_mime(name),
                 })
 
     return {"success": True, "data": files}
@@ -91,11 +136,22 @@ async def upload_media(
         + ext
     )
     dest = upload_dir / filename
-    content = await src.read()
-    dest.write_bytes(content)
+    try:
+        size = await _stream_to_file(src, dest, _media_max_bytes())
+    except _MediaTooLarge:
+        return api_error(413, E.FILE_TOO_LARGE, "Файл слишком большой")
 
     rel = f"/public/uploads/{filename}"
-    return {"success": True, "data": {"path": rel, "url": rel, "name": filename}}
+    return {
+        "success": True,
+        "data": {
+            "path": rel,
+            "url": rel,
+            "name": filename,
+            "size": size,
+            "mime_type": guess_mime(filename),
+        },
+    }
 
 
 @router.post("/media/delete")
